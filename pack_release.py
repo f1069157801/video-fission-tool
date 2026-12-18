@@ -7,7 +7,7 @@
 说明：
   - zip 根目录直接放程序文件（解压即用目录里的全部内容），更新程序会按这个结构覆盖
   - 自动排除 ffmpeg.exe / ffprobe.exe（这两个由程序首次启动时下载）
-  - 输出 release/旭阳的裂变工具-win64.zip，同时打印大小与 SHA256
+  - 输出 release/xuyang-fission-tool-win64.zip（纯 ASCII 文件名，GitHub 上传会丢掉中文），同时打印大小与 SHA256
 """
 
 import hashlib
@@ -16,6 +16,8 @@ import sys
 import zipfile
 
 APP_NAME = "旭阳的裂变工具"
+# GitHub 上传附件会把中文名吞掉（只剩 -win64.zip），所以发布包用纯 ASCII 名
+RELEASE_ZIP_NAME = "xuyang-fission-tool-win64.zip"
 
 
 def find_dist(build_out):
@@ -35,7 +37,7 @@ def main():
     release_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(root, "release")
     dist = find_dist(build_out)
     os.makedirs(release_dir, exist_ok=True)
-    out_zip = os.path.join(release_dir, APP_NAME + "-win64.zip")
+    out_zip = os.path.join(release_dir, RELEASE_ZIP_NAME)
 
     skip = {"ffmpeg.exe", "ffprobe.exe"}
     n = 0

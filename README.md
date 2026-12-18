@@ -1,6 +1,6 @@
-# 旭阳的裂变工具（开源版）
+# 旭阳的信息流短视频裂变工具（开源版）
 
-一个 Windows 桌面端**短视频批量裂变 / 拼接工具**：把多条素材按权重随机组合成新的短视频，支持时长模式、段数模式、公式化三种拼接方式，带拼接预览、去重增强（随机变速 / 随机裁切 / BGM 干扰）、GPU 硬编加速，以及一个 AI 文案中心（文案库、仿写、Prompt 模板、产品资料、合规词库、金句库等）。
+一个 Windows 桌面端**信息流短视频批量裂变 / 拼接工具**：把多条素材按权重随机组合成新的短视频，支持时长模式、段数模式、公式化三种拼接方式，带拼接预览、去重增强（随机变速 / 随机裁切 / BGM 干扰）、GPU 硬编加速，以及一个 AI 文案中心（文案库、仿写、Prompt 模板、产品资料、合规词库、金句库等）。
 
 界面使用 WebView2（pywebview）+ 原生 HTML/CSS/JS，本地运行，数据全部保存在本机。
 
@@ -34,7 +34,7 @@
 
 ### 方式一：下载 Release 压缩包（推荐普通用户）
 
-1. 到本仓库的 **Releases** 页面下载最新 `旭阳的裂变工具-win64.zip`
+1. 到本仓库的 **Releases** 页面下载最新 `xuyang-fission-tool-win64.zip`
 2. 解压到任意目录（例如 `D:\tools\旭阳的裂变工具`，**不要放在 `C:\Program Files` 等需要管理员权限的目录**）
 3. 双击 `旭阳的裂变工具.exe`
 4. 首次启动会提示下载 FFmpeg 组件（约 114 MB），点击下载等待完成即可
@@ -64,7 +64,7 @@ build.bat
 
 完成后得到：
 - `build_out\` 下的程序目录（解压即用的全部文件，不含 ffmpeg / ffprobe，约 57 MB / 1000 个文件）
-- `release\旭阳的裂变工具-win64.zip`（约 20 MB 出头，GitHub Releases 附件用）
+- `release\xuyang-fission-tool-win64.zip`（约 20 MB 出头，GitHub Releases 附件用）
 
 脚本会打印 zip 的 SHA256。上传 Release 时把 zip 作为附件，tag 用版本号，例如 `v14.0.1`；同时把 `V13.py` 里 `core.APP_VERSION` 改成对应版本号再打包。
 
@@ -80,7 +80,7 @@ GITHUB_REPO = "你的GitHub用户名/仓库名"
 
 程序会读取 `https://api.github.com/repos/<仓库>/releases/latest`，比较 `tag_name` 与 `APP_VERSION`，并下载 Release 里名字包含 `win64`（或第一个 `.zip`）的附件。GitHub API 返回 `digest` 时会校验 SHA256。
 
-> 发布新版本流程：改版本号 → `build.bat` → 新建 Release（tag `v14.0.x`）→ 上传 `release\旭阳的裂变工具-win64.zip`。更新替换时会保留程序目录里已有的 `ffmpeg.exe` / `ffprobe.exe`，旧目录备份在旁边的 `*_old` 文件夹。
+> 发布新版本流程：改版本号 → `build.bat` → 新建 Release（tag `v14.0.x`）→ 上传 `release\xuyang-fission-tool-win64.zip`。更新替换时会保留程序目录里已有的 `ffmpeg.exe` / `ffprobe.exe`，旧目录备份在旁边的 `*_old` 文件夹。
 
 ---
 

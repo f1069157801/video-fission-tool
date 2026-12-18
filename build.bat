@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 rem ============================================================
 rem  打包脚本（Nuitka standalone 目录式，不打包 ffmpeg/ffprobe）
-rem  产物：build_out\<程序目录>\ 和 release\旭阳的裂变工具-win64.zip
+rem  产物：build_out\<程序目录>\ 和 release\xuyang-fission-tool-win64.zip
 rem ============================================================
 
 rem 本机 Python（找不到则用 PATH 里的 python）
@@ -94,7 +94,7 @@ echo.
 echo ============================================================
 echo   打包完成
 echo   - 程序目录：build_out\ 下的 .dist 目录（解压即用）
-echo   - 发布包  ：release\旭阳的裂变工具-win64.zip
+echo   - 发布包  ：release\xuyang-fission-tool-win64.zip
 echo   - 上传到 GitHub Releases 时 tag 用 v14.0.0 这样的版本号
 echo ============================================================
 pause
