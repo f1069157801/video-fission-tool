@@ -1,0 +1,6 @@
+# Python 3.10+（本项目在 Windows 10/11 x64、Python 3.14 下开发测试）
+pywebview>=5.0
+customtkinter>=5.2
+pythonnet>=3.0
+clr-loader>=0.2
+Pillow>=10.0

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# 打包产物
+build_out/
+build/
+dist/
+release/
+*.build/
+*.dist/
+*.onefile-build/
+*.exe
+
+# 运行时组件（由程序首次启动时自动下载，不进仓库）
+ffmpeg.exe
+ffprobe.exe
+ffmpeg.zip
+
+# 日志 / 临时文件 / 备份
+*.log
+*.tmp
+*.bak
+*.bak_*
+_bak_*/
+backup_*/
+*.part

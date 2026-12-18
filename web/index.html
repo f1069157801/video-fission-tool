@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>旭阳的裂变工具</title>
+<script>
+  // 尽早套上皮肤，避免打开时闪一下
+  try {
+    var _t = localStorage.getItem('xf_theme');
+    if (_t === 'light' || _t === 'dark') document.documentElement.dataset.theme = _t;
+  } catch (e) {}
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <span id="app-title">旭阳的裂变工具</span>
+    <span id="app-version" class="ver"></span>
+  </div>
+  <div class="top-actions">
+    <button class="icon-btn" id="btn-theme" data-tip="切换到亮色皮肤"><span id="theme-icon">☀</span></button>
+    <button class="ghost" id="btn-cw" data-tip="打开文案中心：文案库、AI 创作、Prompt、金句库等（单独窗口）">文案中心</button>
+    <button class="ghost" id="btn-changelog" data-tip="查看每个版本改了什么">更新日志</button>
+    <button class="ghost" id="btn-history" data-tip="查看之前生成过哪些组合，可清空">历史记录</button>
+    <button class="ghost" id="btn-about" data-tip="软件版本与作者">关于</button>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- 左侧设置栏 -->
+  <aside class="rail">
+    <div class="rail-scroll">
+
+      <!-- 素材目录 -->
+      <section class="block" id="blk-dirs">
+        <div class="block-head"><h2>素材目录</h2><span class="block-meta" id="dir-count">0 个</span></div>
+        <div class="dir-list" id="dir-list"></div>
+        <div class="hint">也可以把文件夹或视频文件直接拖进窗口</div>
+        <div class="btn-row">
+          <button id="btn-add-dirs" data-tip="把整个文件夹加进来（文件夹和它下面的所有子文件夹都会被扫描）">添加文件夹</button>
+          <button id="btn-add-files" data-tip="单独挑选几个视频文件加进来">添加文件</button>
+          <button id="btn-clear-dirs" class="ghost" data-tip="移除全部素材来源（不会删除磁盘上的文件）">清空</button>
+          <button id="btn-clean-missing" class="warn hidden" data-tip="把当前访问不到的路径从列表里移除（换机器、拔移动硬盘后会出现）。只移出列表，不删文件">清理失效路径</button>
+        </div>
+      </section>
+
+      <!-- 拼接方式 -->
+      <section class="block" id="blk-mode">
+        <div class="block-head"><h2>拼接方式</h2><span class="block-meta" id="mode-meta"></span></div>
+
+        <div class="chips" role="radiogroup" aria-label="拼接方式">
+          <label class="chip" data-tip="按目标时长拼：按权重随机挑素材，一直拼到总时长落在最短~最长区间；凑不进区间的组合直接跳过，不出超长片。"><input type="radio" name="mode" value="time"><span>时长</span></label>
+          <label class="chip" data-tip="每条成片固定拼 N 段素材。只要有还能用的开头素材，首段就优先用开头素材，用完自动退回随机。"><input type="radio" name="mode" value="seg"><span>段数</span></label>
+          <label class="chip" data-tip="按固定结构位选材：开头→赠品→促销→口播促销→口播机制→口播赠品→种草→机制。每个位置只允许对应类型的素材。"><input type="radio" name="mode" value="formula"><span>公式</span></label>
+        </div>
+
+        <div class="mode-panel" data-mode="time">
+          <div class="grid-2">
+            <div class="field">
+              <label data-tip="成片总时长下限（秒）。">最短时长（秒）</label>
+              <input id="min-dur" type="number" min="1" value="120">
+            </div>
+            <div class="field">
+              <label data-tip="成片总时长上限（秒）。">最长时长（秒）</label>
+              <input id="max-dur" type="number" min="1" value="200">
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-panel" data-mode="seg">
+          <div class="grid-2">
+            <div class="field">
+              <label data-tip="一条成片由几段素材拼成。">每条段数</label>
+              <input id="seg-count" type="number" min="1" max="12" value="4">
+            </div>
+          </div>
+          <label class="check" data-tip="勾上：同一条成片里每种素材类型最多出现一次。不勾：随机模式，同类型素材可以重复出现。"><input type="checkbox" id="type-limit"> 类型限制（同一条里每种素材类型最多出现一次）</label>
+        </div>
+
+        <div class="mode-panel" data-mode="formula">
+          <div class="field">
+            <label data-tip="公式 A 经典；公式 B 多了「明星背书」；自定义可以自己排每一段的类型。">公式</label>
+            <select id="formula-type">
+              <option value="A">公式 A（经典）</option>
+              <option value="B">公式 B（明星背书）</option>
+              <option value="CUSTOM">自定义公式</option>
+            </select>
+          </div>
+          <div class="hint" id="formula-desc"></div>
+          <div>
+            <button id="btn-formula-help" class="small ghost" data-tip="查看这个公式的结构位说明和素材命名关键词">查看公式说明</button>
+            <div id="formula-help" class="formula-help hidden"></div>
+          </div>
+          <div id="cf-editor" class="cf-editor hidden">
+            <div class="cf-head"><span class="hint" id="cf-count"></span></div>
+            <div id="cf-list" class="cf-list"></div>
+            <button id="btn-cf-add" class="small" data-tip="在公式末尾加一个结构位，再选择这一段要什么类型的素材">+ 添加结构段</button>
+          </div>
+        </div>
+
+        <label class="check" id="opener-only-row" data-tip="只在时长模式 / 段数模式生效。勾上后，每条成片的第一段必须是「开头」类型素材；没有可用的开头素材就不生成，不会再退回随机。开头素材用满复用上限时会提前停止。"><input type="checkbox" id="opener-only"> 仅限开头素材在开头</label>
+      </section>
+
+      <!-- 命名与数量 -->
+      <section class="block" id="blk-naming">
+        <div class="block-head"><h2>命名与数量</h2><span class="block-meta" id="naming-meta"></span></div>
+        <div class="grid-2">
+          <div class="field">
+            <label data-tip="这次要生成的成片条数。素材库里素材不够时，会按预估上限出片。">生成数量</label>
+            <input id="count" type="number" min="1" max="500" value="4">
+          </div>
+          <div class="field">
+            <label data-tip="成片名字的前半段，手动填写。智能命名时直接作为开头，例：示例12.14-项目A0">项目名称</label>
+            <input id="project" placeholder="例：示例12.14-项目A0" spellcheck="false">
+          </div>
+        </div>
+        <div class="field">
+          <label data-tip="成片文件名怎么起。三种规则只影响文件名，不影响成片内容。">命名规则</label>
+          <div class="radios radios-col">
+            <label data-tip="例：12.14-作者A-示例12.14-项目A0 (1).mp4。日期和制作人从素材原名里提取，适合绩效回溯。"><input type="radio" name="naming" value="default"> 默认（日期-作者-项目名）</label>
+            <label data-tip="例：示例12.14-项目A0_001.mp4。简洁，按顺序编号。"><input type="radio" name="naming" value="full"> 完整命名（项目名_序号）</label>
+            <label data-tip="例：示例12.14-项目A0-内容段示例.mp4。项目名称 + 从素材原名里提取的文案内容；重名自动加 _2/_3，不会覆盖。"><input type="radio" name="naming" value="smart"> 智能命名（项目名-素材内容）</label>
+          </div>
+          <label class="check indent" data-tip="勾上后名字里会带上素材类型，例：…-口播种草内容段示例.mp4。仅智能命名生效，默认不勾。"><input type="checkbox" id="name-with-type"> 名字里带素材类型（仅智能命名生效）</label>
+        </div>
+      </section>
+
+      <!-- 输出设置 -->
+      <section class="block" id="blk-out">
+        <div class="block-head"><h2>输出设置</h2><span class="block-meta" id="out-meta"></span></div>
+        <div class="field">
+          <label data-tip="生成的成片保存到这里。建议选一个空文件夹。">输出目录</label>
+          <div class="row-inline">
+            <input id="out-dir" placeholder="选择输出目录" spellcheck="false">
+            <button id="btn-pick-output">选择</button>
+          </div>
+        </div>
+        <div class="field">
+          <label data-tip="决定成片怎么合成，影响生成速度和画质。">编码速度</label>
+          <div class="radios">
+            <label data-tip="自动判断：素材参数一致就走极速（直接拷贝不转码），不一致就走稳定（转码统一参数）。"><input type="radio" name="format" value="smart"> 智能</label>
+            <label data-tip="不转码直接拼接，最快。要求素材分辨率 / 帧率 / 编码一致；开启任意去重增强会自动改用稳定。"><input type="radio" name="format" value="fast"> 极速</label>
+            <label data-tip="全部转码合成，统一帧率和参数，最稳但最慢。"><input type="radio" name="format" value="safe"> 稳定</label>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label data-tip="成片输出分辨率。竖屏素材选 1080x1920，横屏选 1920x1080。">分辨率</label>
+            <select id="res">
+              <option value="1920x1080">1920x1080</option>
+              <option value="1080x1920">1080x1920</option>
+              <option value="1280x720">1280x720</option>
+              <option value="720x1280">720x1280</option>
+            </select>
+          </div>
+          <div class="field">
+            <label data-tip="成片输出帧率。">帧率</label>
+            <select id="fps">
+              <option value="30">30</option>
+              <option value="25">25</option>
+              <option value="60">60</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label data-tip="给成片做细微改动，避免和原素材完全一样（去重增强）。开启任意一项会自动切换稳定模式。">去重增强</label>
+          <div class="checks">
+            <label class="check" data-tip="每个片段随机变速 ±3~5%，人耳无感。"><input type="checkbox" id="enable-speed"> 随机变速</label>
+            <label class="check" data-tip="每个片段放大 3~8% 后随机偏移，裁掉边角。"><input type="checkbox" id="enable-crop"> 随机裁切</label>
+            <label class="check" data-tip="叠加极低音量噪声，干扰音频指纹。"><input type="checkbox" id="enable-bgm"> BGM 干扰</label>
+          </div>
+          <div class="hint" data-tip="去重增强需要转码，所以会自动切到稳定模式。">开启后自动切换稳定模式，对生成速度影响极小</div>
+        </div>
+        <div class="hint" id="encoder-info" data-tip="启动时自动检测，优先用显卡硬件编码，不可用时用 CPU"></div>
+      </section>
+
+    </div>
+
+    <!-- 左栏底部固定操作条 -->
+    <div class="rail-foot">
+      <div class="foot-count"><span>将生成</span><b id="foot-total">4</b><span>条 · 已出</span><b id="foot-done">0</b></div>
+      <div class="foot-btns">
+        <button id="btn-start" class="primary big" data-tip="按当前设置开始生成；开始前会弹出确认（规则预览 + 预估）">开始生成</button>
+        <button id="btn-stop" class="danger" disabled data-tip="中断生成，已经生成好的成片会保留">停止</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 右侧：拼接预览 + 统计 + 日志 -->
+  <main class="stage">
+    <div class="strip-head">
+      <h2>本次拼接预览</h2>
+      <span class="sub" id="strip-sub"></span>
+      <div class="legend" id="legend"></div>
+      <span class="status-text"><span id="status-text"></span> <span id="status-detail" class="hint"></span></span>
+      <div class="prog">
+        <span>已生成 <b id="pg-done">0</b> / <span id="pg-total">0</span></span>
+        <span class="pbar"><i id="progress-bar"></i></span>
+      </div>
+      <button id="btn-preview" class="small ghost" data-tip="按当前设置重新排一组拼接方案（不会生成文件）">重新预览</button>
+    </div>
+
+    <div class="strip-wrap" id="strip-wrap">
+      <div id="strip" class="strip"></div>
+      <div id="strip-empty" class="strip-empty hidden"></div>
+    </div>
+
+    <section class="stats-bar">
+      <div class="stats-line">
+        <div class="mini-stat" data-tip="能正常读出时长、参与拼接的素材数量。"><span class="k">有效素材</span><b id="stat-valid">0</b></div>
+        <div class="mini-stat" data-tip="素材库里一个都没有的类型。公式模式下缺了对应位置的素材会出不了片。"><span class="k">缺失类型</span><b id="stat-missing">0</b></div>
+        <div class="mini-stat" data-tip="素材目录下扫描到的视频文件总数。"><span class="k">总文件</span><b id="stat-files">0</b></div>
+        <div class="mini-stat" data-tip="全部视频文件的总大小。"><span class="k">占用空间</span><b id="stat-size">0 B</b></div>
+        <div class="stats-actions">
+          <button id="btn-mat-detail" class="small ghost" data-tip="看每条素材的类型、时长和权重" disabled>素材明细</button>
+          <button id="btn-scan" class="small" data-tip="重新扫描素材目录，重新统计并估算能出几条">重新扫描</button>
+        </div>
+      </div>
+      <div class="est-line" id="est-line" data-tip="按当前设置、现有素材和历史使用情况估算出来的出片条数与复用上限。">添加素材目录后自动统计</div>
+      <div class="type-tags" id="type-tags"></div>
+    </section>
+
+    <div class="log-head">
+      <span class="hint" data-tip="生成过程中的实时日志，出错时看这里">运行日志</span>
+      <button id="btn-log-toggle" class="small ghost" data-tip="展开 / 收起日志区">收起日志</button>
+    </div>
+    <div class="log" id="log-box"></div>
+  </main>
+</main>
+
+<!-- 通用弹窗 -->
+<div id="overlay" class="overlay hidden"></div>
+<div id="dialog" class="dialog hidden">
+  <div class="dialog-head">
+    <span id="dialog-title">提示</span>
+    <button class="ghost small" id="dialog-close">关闭</button>
+  </div>
+  <div class="dialog-body" id="dialog-body"></div>
+</div>
+
+<!-- 首次使用：缺少 ffmpeg / ffprobe 时的下载遮罩 -->
+<div id="tools-overlay" class="tools-overlay hidden">
+  <div class="tools-card">
+    <div class="tools-badge">FF</div>
+    <h3 id="tools-title">缺少视频处理组件</h3>
+    <p class="tools-desc" id="tools-desc">首次使用需要下载 FFmpeg（含 ffmpeg.exe 和 ffprobe.exe，约 114 MB）。下载一次后保存在程序目录，之后离线可用。</p>
+    <div id="tools-progress" class="tools-progress hidden">
+      <div class="tools-bar"><i id="tools-bar-fill"></i></div>
+      <div class="tools-meta">
+        <span id="tools-percent">0%</span>
+        <span id="tools-detail">准备下载…</span>
+      </div>
+    </div>
+    <div id="tools-error" class="tools-error hidden"></div>
+    <div class="tools-actions">
+      <button id="btn-tools-download" class="primary">下载 FFmpeg 组件</button>
+      <button id="btn-tools-recheck" class="ghost">重新检测</button>
+      <button id="btn-tools-dir" class="ghost" data-tip="打开程序目录，可手动把 ffmpeg.exe、ffprobe.exe 放进去">打开程序目录</button>
+    </div>
+    <div class="tools-hint" id="tools-hint">下载源：gyan.dev 官方构建、BtbN / GitHub Releases（备用）。也可以自己下载后把 ffmpeg.exe 和 ffprobe.exe 放到程序目录，再点「重新检测」。</div>
+  </div>
+</div>
+
+<!-- 轻提示 -->
+<div id="toast-box" class="toast-box"></div>
+
+<!-- 悬浮说明 -->
+<div id="tip" class="tip hidden"></div>
+
+<!-- 拖拽落区提示 -->
+<div id="drop-overlay" class="drop-overlay hidden">
+  <div class="drop-box">
+    <div class="drop-icon">＋</div>
+    <div class="drop-title">松开鼠标，添加到素材目录</div>
+    <div class="drop-sub">支持文件夹、多个视频文件；不会移动或修改原文件</div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

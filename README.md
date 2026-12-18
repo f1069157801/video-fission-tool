@@ -1,0 +1,133 @@
+# 旭阳的裂变工具（开源版）
+
+一个 Windows 桌面端**短视频批量裂变 / 拼接工具**：把多条素材按权重随机组合成新的短视频，支持时长模式、段数模式、公式化三种拼接方式，带拼接预览、去重增强（随机变速 / 随机裁切 / BGM 干扰）、GPU 硬编加速，以及一个 AI 文案中心（文案库、仿写、Prompt 模板、产品资料、合规词库、金句库等）。
+
+界面使用 WebView2（pywebview）+ 原生 HTML/CSS/JS，本地运行，数据全部保存在本机。
+
+- 开源协议：MIT（见 `LICENSE`）
+- 程序版本：`V14.0.0`
+
+---
+
+## 功能概览
+
+**视频裂变（主界面）**
+- 素材目录支持多文件夹 / 单文件，自动识别素材类型（开头、种草、口播促销、赠品、机制等）
+- 三种拼接方式：时长（最短~最长区间）、段数（固定 N 段）、公式化（A 经典 / B 明星背书 / 自定义）
+- 本次拼接预览：开启生成前就能看到每条成片由哪些素材、哪些类型组成
+- 输出设置：分辨率 / 帧率 / 编码速度（智能·极速·稳定）/ 去重增强
+- 命名规则：默认（日期-作者-项目名）、完整命名（项目名_序号）、智能命名（项目名-素材内容）
+- 历史记录与组合去重，自动记录生成历史
+- 自动检测 NVIDIA NVENC / Intel QSV / AMD AMF 硬件编码，失败自动回退 CPU
+
+**AI 文案中心（单独窗口）**
+- 文案库 / AI 创作 / AI 入库 / Prompt 模板 / 产品资料 / 合规词库 / 金句库 / 生成记录 / AI 设置
+- 兼容 OpenAI 接口的任意服务商；API Key 使用 Windows DPAPI 本地加密保存，不上传
+
+**开源版新增**
+- **不再随仓库 / 安装包分发 FFmpeg**：首次启动如果在程序目录里找不到 `ffmpeg.exe` / `ffprobe.exe`，界面会弹出下载遮罩，自动下载并显示进度，解压到程序目录后即可使用；也可以手动放入后点「重新检测」
+- **程序内检查更新**：主界面「关于」→「检查更新」，从 GitHub Releases 获取最新版本，下载更新包并自动替换程序目录后重启（保留 `ffmpeg.exe` / `ffprobe.exe` 和用户数据）
+
+---
+
+## 快速开始
+
+### 方式一：下载 Release 压缩包（推荐普通用户）
+
+1. 到本仓库的 **Releases** 页面下载最新 `旭阳的裂变工具-win64.zip`
+2. 解压到任意目录（例如 `D:\tools\旭阳的裂变工具`，**不要放在 `C:\Program Files` 等需要管理员权限的目录**）
+3. 双击 `旭阳的裂变工具.exe`
+4. 首次启动会提示下载 FFmpeg 组件（约 114 MB），点击下载等待完成即可
+
+> 首次启动也可以手动准备组件：下载 Windows 版 FFmpeg（如 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或 [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases)），把其中的 `ffmpeg.exe`、`ffprobe.exe` 放到 `旭阳的裂变工具.exe` 旁边，再点界面上的「重新检测」。
+
+### 方式二：从源码运行（开发者）
+
+要求：Windows 10/11 x64、Python 3.10+（WebView2 Runtime 系统一般自带）。
+
+```bat
+pip install -r requirements.txt
+python V13.py
+```
+
+源码运行同样会在程序目录（项目根目录）检测或下载 `ffmpeg.exe` / `ffprobe.exe`（已加入 `.gitignore`，不会进仓库）。
+
+---
+
+## 打包发布
+
+打包使用 **Nuitka standalone（目录式）**，不再使用单文件模式：
+
+```bat
+build.bat
+```
+
+完成后得到：
+- `build_out\` 下的程序目录（解压即用的全部文件，不含 ffmpeg / ffprobe，约 57 MB / 1000 个文件）
+- `release\旭阳的裂变工具-win64.zip`（约 20 MB 出头，GitHub Releases 附件用）
+
+脚本会打印 zip 的 SHA256。上传 Release 时把 zip 作为附件，tag 用版本号，例如 `v14.0.1`；同时把 `V13.py` 里 `core.APP_VERSION` 改成对应版本号再打包。
+
+> 打包环境需要：Visual Studio Build Tools（C++ 工具链）、Windows SDK。`build.bat` 顶部的 Python / vcvars / SDK 路径可按本机情况修改。
+
+### 让「检查更新」指向你的仓库
+
+打开 `updater.py`，把开头的 `GITHUB_REPO` 改成自己的仓库：
+
+```python
+GITHUB_REPO = "你的GitHub用户名/仓库名"
+```
+
+程序会读取 `https://api.github.com/repos/<仓库>/releases/latest`，比较 `tag_name` 与 `APP_VERSION`，并下载 Release 里名字包含 `win64`（或第一个 `.zip`）的附件。GitHub API 返回 `digest` 时会校验 SHA256。
+
+> 发布新版本流程：改版本号 → `build.bat` → 新建 Release（tag `v14.0.x`）→ 上传 `release\旭阳的裂变工具-win64.zip`。更新替换时会保留程序目录里已有的 `ffmpeg.exe` / `ffprobe.exe`，旧目录备份在旁边的 `*_old` 文件夹。
+
+---
+
+## 数据目录
+
+所有用户数据保存在 `%LOCALAPPDATA%\旭阳的裂变工具\data\`：
+
+| 文件 | 说明 |
+|---|---|
+| `config.json` | 界面设置、AI 接口配置（API Key 经 DPAPI 加密） |
+| `history.json` | 生成历史（组合去重） |
+| `probe_cache.json` | 素材探测缓存（时长 / 分辨率 / 帧率等） |
+| `copywriting.db` | AI 文案中心数据库（SQLite WAL 模式） |
+| `logs\` | 按日期保存的运行日志 |
+
+程序目录与数据目录分离，覆盖更新程序不会丢配置和文案库。迁移机器可使用仓库里的 `backup_tool.py` 做数据备份/恢复。
+
+---
+
+## 目录结构
+
+```
+V13.py              程序入口（pywebview 主窗口）
+core.py             核心逻辑：扫描、选材、组合、ffmpeg 处理、命名、历史
+webui.py            主界面桥接层（pywebview JS API、事件推送、工具下载、更新）
+deps.py             ffmpeg / ffprobe 检测与自动下载
+updater.py          GitHub Releases 检查更新与自动替换
+cw_webui.py         AI 文案中心网页界面桥接
+cw_window.py        文案中心窗口入口（支持旧版 Tk 回退）
+copywriting/        AI 文案中心（数据库、AI 客户端、Prompt、合规词库等）
+web/                主界面前端（index.html / app.js / style.css）
+web_cw/             文案中心前端
+backup_tool.py      数据备份 / 恢复独立脚本
+build.bat           Nuitka standalone 打包脚本
+pack_release.py     把打包产物压成 Release zip
+icon.ico            程序图标
+docs/               FFmpeg 合规说明、第三方组件声明
+```
+
+## 常见问题
+
+- **打不开 / 白屏**：确认系统已安装 Microsoft Edge WebView2 Runtime；程序启动时设置了 `--no-sandbox` 以兼容部分环境，若仍有问题请提 issue。
+- **下载组件很慢或失败**：程序会依次尝试 gyan.dev 和 BtbN/GitHub 两个源；也可以手动下载后把 `ffmpeg.exe`、`ffprobe.exe` 放到程序目录，再点「重新检测」。想用自己的镜像源，可以在程序目录放一个 `ffmpeg_source.txt`（一行一个 zip 直链），或设置环境变量 `FISSION_FFMPEG_URL`，程序会优先尝试。
+- **检查更新失败**：国内访问 GitHub API 可能不稳定，稍后重试；检查更新不是启动必须功能，失败不影响使用。
+- **更新后快捷方式失效**：exe 文件名固定为 `旭阳的裂变工具.exe`（不带版本号），正常不会失效；若手动移动了目录请重新建快捷方式。
+
+## 第三方组件与许可证
+
+- FFmpeg（不随本项目分发，由用户运行时下载，GPLv3）——见 `docs/FFMPEG_COMPLIANCE.md`
+- 其他组件（pywebview、CustomTkinter、pythonnet、Pillow、Nuitka 等）声明见 `docs/THIRD_PARTY.md`

@@ -1,0 +1,265 @@
+# -*- coding: utf-8 -*-
+"""程序内检查更新 / 下载更新包 / 覆盖程序目录（基于 GitHub Releases）
+
+发布新版本时的约定：
+  1. 用 build.bat 打包，得到 release/xxx-win64.zip（程序目录整包，不含 ffmpeg/ffprobe）
+  2. 在 GitHub 仓库创建 Release，tag 用版本号（如 v14.0.1），把 zip 作为附件上传
+  3. 程序会把 tag 和 core.APP_VERSION 比较；有新版本时下载附件、
+     校验 SHA256（GitHub API 返回 asset.digest 时）→ 等待主进程退出 →
+     备份旧目录 → 覆盖程序文件（保留程序目录里的 ffmpeg.exe / ffprobe.exe）→ 重启
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+# ★ 发布前改成自己的 GitHub 仓库，格式 "用户名/仓库名"（例如 "yourname/video-fission"）
+#   也可以用环境变量 FISSION_UPDATE_REPO 临时覆盖（方便本地测试）
+GITHUB_REPO = ""
+
+_API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
+_UA = "XuyangFissionUpdater/1.0"
+
+
+def repo_slug():
+    return (os.environ.get("FISSION_UPDATE_REPO") or GITHUB_REPO or "").strip()
+
+
+def _ver_tuple(v):
+    nums = []
+    cur = ""
+    for ch in str(v or ""):
+        if ch.isdigit():
+            cur += ch
+        elif cur:
+            nums.append(int(cur))
+            cur = ""
+    if cur:
+        nums.append(int(cur))
+    return tuple(nums) if nums else (0,)
+
+
+def is_newer(latest, current):
+    return _ver_tuple(latest) > _ver_tuple(current)
+
+
+def check_update(current_version):
+    """查询 GitHub 最新 Release，返回给界面显示的字典（不抛异常）"""
+    repo = repo_slug()
+    cur = str(current_version or "")
+    if not repo:
+        return {
+            "ok": False, "configured": False, "current": cur, "repo": "",
+            "message": "还没有配置更新仓库：请在 updater.py 里填写 GITHUB_REPO（格式：用户名/仓库名）",
+        }
+    url = _API_LATEST.format(repo=repo)
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": _UA, "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            msg = "仓库里还没有发布版本（Release）"
+        elif e.code in (403, 429):
+            msg = "GitHub 接口访问受限（网络代理或频率限制），请稍后再试"
+        else:
+            msg = "GitHub 返回错误：HTTP %s" % e.code
+        return {"ok": False, "configured": True, "current": cur, "repo": repo, "message": msg}
+    except Exception as e:
+        return {
+            "ok": False, "configured": True, "current": cur, "repo": repo,
+            "message": "检查更新失败（网络原因）：%s" % e,
+        }
+
+    tag = str(data.get("tag_name") or "").strip()
+    latest = tag.lstrip("vV")
+    assets = []
+    for a in data.get("assets") or []:
+        name = str(a.get("name") or "")
+        dl_url = str(a.get("browser_download_url") or "")
+        if not (name and dl_url and name.lower().endswith(".zip")):
+            continue
+        assets.append({
+            "name": name,
+            "url": dl_url,
+            "size": int(a.get("size") or 0),
+            "digest": str(a.get("digest") or ""),
+        })
+    asset = None
+    for a in assets:
+        low = a["name"].lower()
+        if "win64" in low or "windows" in low:
+            asset = a
+            break
+    if asset is None and assets:
+        asset = assets[0]
+
+    return {
+        "ok": True,
+        "configured": True,
+        "repo": repo,
+        "has_update": is_newer(latest, cur),
+        "current": cur,
+        "latest": tag or ("v" + latest),
+        "notes": str(data.get("body") or ""),
+        "html_url": str(data.get("html_url") or ""),
+        "published_at": str(data.get("published_at") or ""),
+        "asset": asset,
+    }
+
+
+def download_asset(asset, dest_dir, on_progress=None):
+    """下载 Release 附件到 dest_dir，返回 (本地路径, sha256)；有 digest 时校验"""
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, asset.get("name") or "update.zip")
+    req = urllib.request.Request(
+        asset["url"], headers={"User-Agent": _UA, "Accept": "application/octet-stream"})
+    total = int(asset.get("size") or 0)
+    dl = 0
+    t0 = time.time()
+    last_emit = 0.0
+    h = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        if not total:
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except Exception:
+                total = 0
+        with open(dest, "wb") as f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                dl += len(chunk)
+                now = time.time()
+                if on_progress and (now - last_emit >= 0.2):
+                    last_emit = now
+                    try:
+                        on_progress({
+                            "phase": "downloading",
+                            "downloaded": dl,
+                            "total": total,
+                            "percent": round(min(100.0, dl * 100.0 / total), 1) if total else 0.0,
+                            "speed": dl / max(0.001, now - t0),
+                        })
+                    except Exception:
+                        pass
+
+    got = h.hexdigest().lower()
+    digest = (asset.get("digest") or "").strip().lower()
+    if digest.startswith("sha256:"):
+        want = digest.split(":", 1)[1].strip()
+        if want and want != got:
+            try:
+                os.remove(dest)
+            except Exception:
+                pass
+            raise RuntimeError("更新包校验失败（SHA256 不一致），已放弃安装")
+    return dest, got
+
+
+def prepare_update(zip_path, extract_dir, exe_name=None):
+    """解压更新包，返回 (程序根目录, exe 文件名)；只接受打包发布包"""
+    os.makedirs(extract_dir, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        for m in z.infolist():
+            if m.is_dir():
+                continue
+            name = m.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise RuntimeError("更新包里有非法路径，已放弃安装")
+            target = os.path.join(extract_dir, *name.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(m) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+    found = None
+    fallback = None
+    want = (exe_name or "").lower()
+    for dp, _dn, fn in os.walk(extract_dir):
+        for f in fn:
+            low = f.lower()
+            if not low.endswith(".exe") or low in ("ffmpeg.exe", "ffprobe.exe"):
+                continue
+            if want and low == want:
+                found = (dp, f)
+                break
+            if fallback is None:
+                fallback = (dp, f)
+        if found:
+            break
+    if not found:
+        found = fallback
+    if not found:
+        raise RuntimeError("更新包里没有找到主程序 exe，可能下载到的是源码包而不是打包发布包")
+    root, exe = found
+    if not os.path.exists(os.path.join(root, "web", "index.html")):
+        raise RuntimeError("更新包目录结构不完整（缺少 web/index.html），已放弃安装")
+    return root, exe
+
+
+_APPLY_SCRIPT = r"""param(
+    [int]$OldPid,
+    [string]$Src,
+    [string]$Dst,
+    [string]$ExeName,
+    [string]$WorkDir
+)
+$ErrorActionPreference = 'SilentlyContinue'
+
+# 1. 等旧进程退出（最多 60 秒）
+for ($i = 0; $i -lt 120; $i++) {
+    if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 500
+}
+Start-Sleep -Milliseconds 800
+
+# 2. 备份旧目录（不含 ffmpeg / ffprobe，避免再复制上百 MB）
+$backup = $Dst + '_old'
+robocopy $Dst $backup /E /XF ffmpeg.exe ffprobe.exe /R:1 /W:1 | Out-Null
+
+# 3. 覆盖新文件（保留程序目录里已有的 ffmpeg.exe / ffprobe.exe）
+robocopy $Src $Dst /E /XF ffmpeg.exe ffprobe.exe /R:3 /W:1 | Out-Null
+
+# 4. 启动新版本
+$exe = Join-Path $Dst $ExeName
+if (Test-Path $exe) {
+    Start-Process -FilePath $exe -WorkingDirectory $Dst
+}
+
+# 5. 清理临时解压目录
+Remove-Item -Recurse -Force $Src -ErrorAction SilentlyContinue
+Remove-Item -Force (Join-Path $WorkDir 'apply_update.ps1') -ErrorAction SilentlyContinue
+"""
+
+
+def launch_applier(src_root, dst_root, exe_name, old_pid, work_dir):
+    """写入并启动 PowerShell 替换脚本；调用方随后应尽快退出当前进程"""
+    os.makedirs(work_dir, exist_ok=True)
+    ps1 = os.path.join(work_dir, "apply_update.ps1")
+    with open(ps1, "w", encoding="utf-8-sig", newline="\r\n") as f:
+        f.write(_APPLY_SCRIPT)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if os.name == "nt":
+        flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+    cmd = [
+        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-WindowStyle", "Hidden", "-File", ps1,
+        "-OldPid", str(int(old_pid)),
+        "-Src", src_root,
+        "-Dst", dst_root,
+        "-ExeName", exe_name,
+        "-WorkDir", work_dir,
+    ]
+    subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    return ps1

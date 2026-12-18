@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 文案中心</title>
+<script>
+/* 尽量早套皮肤，避免打开瞬间闪一下 */
+(function () {
+  try {
+    var t = localStorage.getItem('xf_theme');
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="shell">
+  <aside class="side">
+    <div class="side-head">
+      <div class="side-title">AI 文案中心</div>
+      <button class="icon-btn" id="btn-theme" data-tip="切换亮色 / 暗色皮肤（和主界面共用）"><span id="theme-icon">☀</span></button>
+    </div>
+    <div class="side-stats" id="side-stats">加载中…</div>
+    <div class="side-tools">
+      <button class="ghost mini" id="btn-refresh-stats" data-tip="重新统计文案数量、已拆解数量和被引用次数">刷新统计</button>
+      <button class="ghost mini" id="btn-close-cw" data-tip="关闭文案中心窗口（主界面不受影响）">关闭窗口</button>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot"><span class="ver" id="side-ver"></span></div>
+  </aside>
+  <main class="main" id="content"></main>
+</div>
+
+<div id="overlay" class="overlay hidden"></div>
+<div id="dialog" class="dialog hidden">
+  <div class="dialog-head">
+    <span id="dialog-title">提示</span>
+    <button class="ghost small" id="dialog-close">关闭</button>
+  </div>
+  <div class="dialog-body" id="dialog-body"></div>
+</div>
+
+<div id="tip" class="tip hidden"></div>
+<div id="toast-box" class="toast-box"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,3274 @@
+import os
+import glob
+import random
+import subprocess
+import hashlib
+import re
+import json
+import threading
+import math
+import tempfile
+import traceback
+import unicodedata
+import bisect
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, date
+import time
+import sys
+import uuid
+import queue as _queue_module
+
+# =========================================================
+# Windows 子进程隐藏控制台窗口
+# 所有 ffmpeg / ffprobe 调用必须带上 _NO_WINDOW，
+# 否则每次调用都会短暂弹出黑色 cmd 窗口，造成闪烁和焦点抢夺。
+# =========================================================
+
+_NO_WINDOW = 0
+if sys.platform == "win32":
+    _NO_WINDOW = subprocess.CREATE_NO_WINDOW  # = 0x08000000
+
+
+def _run(*args, **kwargs):
+    """subprocess.run 的封装，Windows 下自动隐藏控制台。"""
+    kwargs.setdefault("creationflags", _NO_WINDOW)
+    return subprocess.run(*args, **kwargs)
+
+
+def _check_output(*args, **kwargs):
+    """subprocess.check_output 的封装，Windows 下自动隐藏控制台。"""
+    kwargs.setdefault("creationflags", _NO_WINDOW)
+    return subprocess.check_output(*args, **kwargs)
+
+import tkinter as tk
+from tkinter import filedialog, messagebox
+import customtkinter as ctk
+
+# CTk 全局主题设置
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("dark-blue")
+
+# =========================================================
+# 基础参数
+# =========================================================
+
+SIM_LIMIT = 0.6
+# =========================================================
+# 多文件夹素材库 —— 运行时状态
+# =========================================================
+
+# 用户选择的素材来源列表（替代原来的 src_var 单路径）
+# 每项可以是文件夹，也可以是单独挑出来的视频文件
+input_dirs: list = []
+
+# 素材库面板防抖 job id
+_mat_refresh_job = None
+
+# glob 扫描结果缓存：{dir_path: {"sig": float, "files": list}}
+# sig = 目录树（根 + 所有子目录）mtime 最大值，可感知子目录内新增文件
+_glob_cache: dict = {}
+# 当前正在执行的 ffmpeg 进程，供停止按钮强制终止
+_current_ffmpeg_proc: "subprocess.Popen | None" = None
+MAX_USE = 3
+MAX_ATTEMPTS = 3000
+
+# =========================================================
+# 字体常量
+# =========================================================
+# =========================================================
+# 字体常量
+# =========================================================
+FONT_FAMILY = "微软雅黑"
+FONT_S  = 12   # 说明文字
+FONT_M  = 13   # 普通内容
+FONT_L  = 15   # 卡片标题
+FONT_XL = 17   # 大标题
+
+# CTkFont 缓存（运行时按需创建，避免模块加载阶段无根窗口报错）
+_ctk_font_cache = {}
+
+def F(size=FONT_M, weight="normal"):
+    """获取缓存的 CTkFont 对象，避免重复创建。仅在根窗口存在后调用。"""
+    key = (size, weight)
+    if key not in _ctk_font_cache:
+        _ctk_font_cache[key] = ctk.CTkFont(family=FONT_FAMILY, size=size, weight=weight)
+    return _ctk_font_cache[key]
+
+# 常用字体快捷引用 — 使用 tkinter 元组格式，CTk 控件原生支持，无需提前创建根窗口
+FONT_BODY   = (FONT_FAMILY, FONT_M)               # 普通正文 13
+FONT_LABEL  = (FONT_FAMILY, FONT_S)               # 小字说明 12
+FONT_TITLE  = (FONT_FAMILY, FONT_L, "bold")        # 卡片标题 15 bold
+FONT_H1     = (FONT_FAMILY, FONT_XL, "bold")       # 大标题 17 bold
+FONT_STAT   = (FONT_FAMILY, 24, "bold")            # 统计大数字 24 bold
+FONT_BTN    = (FONT_FAMILY, FONT_M)               # 按钮文字 13
+FONT_BTN_LG = (FONT_FAMILY, FONT_L, "bold")       # 大按钮 15 bold
+
+BG = "#101114"
+CARD = "#1a1d22"
+TEXT = "#ffffff"
+SUB = "#8b93a1"
+ACCENT = "#2dd4bf"
+INPUT = "#262a32"
+
+# 霓虹点缀色
+NEON_Y = "#facc15"   # 霓虹黄
+NEON_P = "#a78bfa"   # 霓虹紫
+NEON_C = "#22d3ee"   # 霓虹青
+BORDER = "#333942"   # 卡片/输入框描边（提亮以增强对比度）
+
+# 悬停颜色（比底色亮约 20-30%，确保鼠标悬停反馈明显）
+HOVER_ACCENT = "#5eead4"   # 青绿按钮悬停（比 ACCENT 更亮）
+HOVER_CARD   = "#242830"   # 卡片色按钮悬停
+HOVER_INPUT  = "#2f343d"   # 输入框色按钮悬停
+HOVER_STOP   = "#ef4444"   # 停止按钮悬停（红）
+MISSING      = "#f87171"   # 失效路径提示（柔和红，区别于停止按钮的纯红）
+
+# =========================================================
+
+# 间距常量
+# =========================================================
+PAD_S  = 4    # 紧凑间距
+PAD_M  = 6    # 常规间距
+PAD_L  = 12   # 宽松间距
+PAD_XL = 20   # 卡片内边距
+
+# =========================================================
+# 版本信息
+# =========================================================
+
+APP_NAME = "旭阳的裂变工具"
+APP_VERSION = "V14.0.0"
+
+AUTHOR = "旭阳"
+
+BUILD = "2026.08 Optimized Edition"
+
+OFFICIAL = "旭阳个人开发"
+
+# 可选的界面回调：由外壳（webui.py）注入。生成每一条的开始 / 成功 / 失败 / 中断时调用，
+# 让界面能把「本次拼接预览」里的对应行标成进行中 / 已完成。未注入时为 None。
+ui_item = None
+
+# =========================================================
+# 启动欢迎窗口（纯 tkinter，最早显示，避免用户等待焦虑）
+# =========================================================
+_splash_root = None
+_splash_label = None
+
+
+def _show_splash(root):
+    """弹出启动窗口，作为主窗口的 Toplevel。"""
+    global _splash_root, _splash_label
+    _splash_root = tk.Toplevel(root)
+    _splash_root.overrideredirect(True)
+    _splash_root.attributes("-topmost", True)
+    _splash_root.configure(bg=BG)
+    sw = _splash_root.winfo_screenwidth()
+    sh = _splash_root.winfo_screenheight()
+    w, h = 360, 200
+    x = (sw - w) // 2
+    y = (sh - h) // 2
+    _splash_root.geometry(f"{w}x{h}+{x}+{y}")
+
+    tk.Label(
+        _splash_root, text=APP_NAME,
+        font=(FONT_FAMILY, 20, "bold"), fg=ACCENT, bg=BG
+    ).pack(pady=(40, 5))
+    tk.Label(
+        _splash_root, text=APP_VERSION,
+        font=(FONT_FAMILY, 13), fg=SUB, bg=BG
+    ).pack()
+    _splash_label = tk.Label(
+        _splash_root, text="正在加载模块…",
+        font=(FONT_FAMILY, 12), fg=TEXT, bg=BG
+    )
+    _splash_label.pack(pady=(12, 10))
+    _splash_root.update()
+
+
+def _update_splash(msg):
+    """更新启动窗口进度文字。"""
+    global _splash_label, _splash_root
+    if _splash_label and _splash_root:
+        try:
+            _splash_label.configure(text=msg)
+            _splash_root.update()
+        except Exception:
+            pass
+
+
+def _destroy_splash():
+    """销毁启动窗口。"""
+    global _splash_root
+    if _splash_root:
+        try:
+            _splash_root.destroy()
+        except Exception:
+            pass
+        _splash_root = None
+
+
+# =========================================================
+# 路径初始化
+# =========================================================
+
+def _resolve_base_dir():
+    """定位资源目录 —— ffmpeg.exe / ffprobe.exe 就在这个目录里。
+
+    三种环境，顺序不能乱：
+
+    1. 打包成 exe（Nuitka onefile，就是本项目在用的方式）
+       Nuitka 在 onefile 模式下把 __file__ 设成"运行时自己的位置"，
+       也就是启动时解压出来的临时目录 %TEMP%\\onefile_xxxx。
+       而 --include-data-files=ffmpeg.exe=ffmpeg.exe 打进去的 ffmpeg.exe
+       也解压在这个目录里，两边正好对上。
+       ★ 注意：Nuitka 不设置 sys.frozen，所以老代码里那句
+         getattr(sys, "frozen", False) 在 Nuitka 下恒为 False，
+         实际一直走的都是 __file__ 这一支 —— v12.5 就是这么跑的，
+         能正常用，说明这个方向本来就是对。
+
+    2. 直接跑源码（python V12.7.py）
+       __file__ 就是脚本路径，资源就在脚本旁边，同样命中。
+
+    3. PyInstaller（万一以后换工具）
+       资源在 sys._MEIPASS 指向的目录。
+
+    所以第一优先永远是 __file__ 所在目录；只有当那里找不到 ffmpeg.exe
+    时（比如有人把 exe 单独拷走、资源改成外置到 exe 旁边），
+    才回头去试 exe 自己的目录，最后才试 PyInstaller 的 _MEIPASS。
+    全都没命中就返回 __file__ 目录，由 check_ffmpeg_tools 去提示缺文件。
+    """
+    file_dir = os.path.dirname(os.path.abspath(__file__))
+    cands = [file_dir]
+
+    argv0 = os.path.abspath(sys.argv[0]) if getattr(sys, "argv", None) else ""
+    if argv0.lower().endswith(".exe"):
+        d = os.path.dirname(argv0)
+        if d and d not in cands:
+            cands.append(d)
+
+    exe = os.path.abspath(sys.executable) if sys.executable else ""
+    if exe.lower().endswith(".exe") and \
+            os.path.basename(exe).lower() not in ("python.exe", "pythonw.exe"):
+        d = os.path.dirname(exe)
+        if d and d not in cands:
+            cands.append(d)
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass and meipass not in cands:
+        cands.append(meipass)
+
+    for c in cands:
+        if os.path.exists(os.path.join(c, "ffmpeg.exe")):
+            return c
+    return file_dir
+
+BASE_DIR = _resolve_base_dir()
+
+# =========================================================
+# 数据目录（避免 onefile 临时目录丢失）
+# =========================================================
+
+local_app = os.getenv("LOCALAPPDATA")
+
+if not local_app:
+
+    local_app = os.path.expanduser("~")
+
+APP_DATA_DIR = os.path.join(
+    local_app,
+    APP_NAME
+)
+
+DATA_DIR = os.path.join(
+    APP_DATA_DIR,
+    "data"
+)
+
+LOG_DIR = os.path.join(
+    DATA_DIR,
+    "logs"
+)
+
+TEMP_DIR = os.path.join(
+    DATA_DIR,
+    "temp"
+)
+
+os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(LOG_DIR, exist_ok=True)
+os.makedirs(TEMP_DIR, exist_ok=True)
+
+history_file = os.path.join(DATA_DIR, "history.json")
+# JSONL 格式：不需要预先写入 []，append 时自动创建
+
+config_file = os.path.join(
+    DATA_DIR,
+    "config.json"
+)
+
+if not os.path.exists(config_file):
+
+    with open(
+        config_file,
+        "w",
+        encoding="utf-8"
+    ) as f:
+
+        json.dump({}, f)
+
+from logger import log_info, log_error
+
+
+def _load_config():
+    """直接从 DATA_DIR 下的 config.json 读取配置，不依赖外部模块路径。"""
+    try:
+        with open(config_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        # 文件损坏时别静默返回空配置——那是把用户的设置全丢掉。
+        # 先把坏文件留个副本，人和日志都能查到。
+        try:
+            import shutil
+            bad = config_file + ".corrupt_" + time.strftime("%Y%m%d_%H%M%S")
+            shutil.copy2(config_file, bad)
+            log_error(f"[config] 配置文件损坏，已备份到 {bad}")
+        except Exception:
+            pass
+        return {}
+
+
+def _save_config(data, quiet=False):
+    """直接写入 DATA_DIR 下的 config.json，确保路径与主程序一致。
+
+    先写临时文件再 os.replace 原子替换，避免写到一半崩掉留下半个文件，
+    那样下次启动 json 解析失败，配置会整份丢失。
+
+    quiet=True 时不弹错误框，由调用方自己决定怎么提示
+    （关闭流程里不能让保存失败把用户卡在"关不掉"）。
+    """
+    try:
+        tmp = config_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, config_file)
+    except Exception as e:
+        log_error(f"[config] 保存失败: {e}")
+        if not quiet:
+            messagebox.showerror("配置保存失败", f"无法保存配置文件:\n{e}\n\n请检查磁盘空间和权限后重试。")
+        raise
+
+# =========================================================
+# ffmpeg / ffprobe 校验
+# =========================================================
+
+def missing_tools():
+    """返回当前缺失的 ffmpeg / ffprobe 文件名列表（开源版首次启动由界面引导下载）"""
+    missing = []
+    if not os.path.exists(resource_path("ffmpeg.exe")):
+        missing.append("ffmpeg.exe")
+    if not os.path.exists(resource_path("ffprobe.exe")):
+        missing.append("ffprobe.exe")
+    return missing
+
+
+def check_ffmpeg_tools():
+    """检查 ffmpeg / ffprobe 是否齐全，缺了给出提示（不退出进程，由界面负责下载）"""
+    missing = missing_tools()
+    if missing:
+        ui_error(
+            "缺少核心组件",
+            "以下文件不存在：\n\n"
+            + "\n".join(missing)
+            + "\n\n缺少组件时无法生成视频，请在界面里下载组件后重试。"
+        )
+    return not missing
+
+
+def refresh_tools_status():
+    """ffmpeg / ffprobe 下载补齐后调用：清掉旧的编码器缓存并重新检测，返回新编码器"""
+    global GPU_MODE
+    try:
+        data = _load_config()
+        data.pop("gpu_encoder", None)
+        _save_config(data, quiet=True)
+    except Exception:
+        pass
+    GPU_MODE = detect_gpu_encoder()
+    try:
+        cfg.update(_load_config())
+    except Exception:
+        pass
+    log_info(f"[工具] ffmpeg/ffprobe 已就绪，编码器检测为：{GPU_MODE}")
+    return GPU_MODE
+
+def resource_path(relative_path):
+    """
+    同时兼容三种运行环境：
+    - PyInstaller onefile：sys._MEIPASS 指向临时解压目录
+    - Nuitka onefile：sys.executable 指向临时解压目录
+    - 开发模式：BASE_DIR 即脚本所在目录
+    """
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return os.path.join(meipass, relative_path)
+        return os.path.join(
+            os.path.dirname(sys.executable),
+            relative_path
+        )
+    return os.path.join(BASE_DIR, relative_path)
+
+# =========================================================
+# 工具
+# =========================================================
+
+def detect_gpu_encoder():
+    """
+    检查 ffmpeg 编码器，结果缓存到 config.json，后续启动跳过阻塞调用。
+    实际可用性在第一次编码时验证，失败时自动回退 CPU。
+    """
+    try:
+        # 优先从缓存读取
+        cfg = _load_config()
+        cached = cfg.get("gpu_encoder")
+        if cached is not None and cached in ("nvenc", "qsv", "amf", "cpu"):
+            log_info(f"[GPU] 从缓存读取：{cached}")
+            return cached
+
+        ffmpeg = resource_path("ffmpeg.exe")
+
+        if not os.path.exists(ffmpeg):
+            log_info(f"[GPU] ffmpeg.exe 不存在：{ffmpeg}")
+            # 开源版首次启动时 ffmpeg 还没下载，这里不写缓存，下载补齐后 refresh_tools_status 会重新检测
+            return "cpu"
+
+        out = _check_output(
+            [ffmpeg, "-encoders"], stderr=subprocess.STDOUT
+        ).decode(errors="ignore").lower()
+
+        has_nvenc = "h264_nvenc" in out
+        has_qsv   = "h264_qsv"   in out
+        has_amf   = "h264_amf"   in out
+
+        log_info(f"[GPU] 编码器扫描：nvenc={has_nvenc}  qsv={has_qsv}  amf={has_amf}")
+
+        if has_nvenc:
+            log_info("[GPU] 选择 NVENC，实际可用性在首次编码时验证")
+            _save_gpu_cache("nvenc")
+            return "nvenc"
+        if has_qsv:
+            log_info("[GPU] 选择 QSV")
+            _save_gpu_cache("qsv")
+            return "qsv"
+        if has_amf:
+            log_info("[GPU] 选择 AMF")
+            _save_gpu_cache("amf")
+            return "amf"
+
+    except Exception as e:
+        log_info(f"[GPU] 检测异常：{e}")
+
+    log_info("[GPU] 无 GPU 编码器，使用 CPU")
+    _save_gpu_cache("cpu")
+    return "cpu"
+
+
+def _save_gpu_cache(mode):
+    """将 GPU 检测结果写入配置文件缓存"""
+    try:
+        cfg = _load_config()
+        cfg["gpu_encoder"] = mode
+        _save_config(cfg)
+        log_info(f"[GPU] 已缓存：{mode}")
+    except Exception as e:
+        log_info(f"[GPU] 缓存写入失败：{e}")
+
+GPU_MODE = detect_gpu_encoder()
+log_info(f"[编码器] 检测完成，当前使用：{GPU_MODE}")
+
+# =========================================================
+# 素材信息磁盘缓存
+# key  = "路径_文件大小"，value = 完整 probe 结果 dict
+# 文件重命名/替换时大小变化自动失效，无需手动清理
+# =========================================================
+
+_PROBE_CACHE_FILE = os.path.join(DATA_DIR, "probe_cache.json")
+_PROBE_CACHE: dict = {}
+_PROBE_CACHE_LOCK = threading.Lock()
+
+
+def _load_probe_cache():
+    global _PROBE_CACHE
+    try:
+        if os.path.exists(_PROBE_CACHE_FILE):
+            with open(_PROBE_CACHE_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            # key 格式为 "路径|大小"，取竖线前的部分判断文件是否还存在
+            cleaned = {
+                k: v for k, v in raw.items()
+                if os.path.exists(k.split("|")[0])
+            }
+            _PROBE_CACHE = cleaned
+            if len(cleaned) < len(raw):
+                _save_probe_cache()
+    except Exception:
+        _PROBE_CACHE = {}
+
+
+def _save_probe_cache():
+    try:
+        with open(_PROBE_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(_PROBE_CACHE, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+# 启动时加载素材探针磁盘缓存（函数定义后立即执行）
+_load_probe_cache()
+
+
+def _probe_cache_key(path):
+    try:
+        size = os.path.getsize(path)
+    except Exception:
+        size = 0
+    return f"{path}|{size}"
+
+
+# =========================================================
+# 单次 ffprobe 获取所有信息（时长 + 视频流 + 音频流）
+# 原来每个素材要调 2~3 次，现在合并为 1 次
+# =========================================================
+
+def probe_file(path):
+    """
+    一次 ffprobe 同时拿到：
+      dur, width, height, fps, codec, sample_rate, channels, pix_fmt, has_audio
+    结果写入内存 + 磁盘缓存，重复调用直接命中缓存，0 进程开销。
+    """
+    key = _probe_cache_key(path)
+
+    with _PROBE_CACHE_LOCK:
+        if key in _PROBE_CACHE:
+            return _PROBE_CACHE[key]
+
+    try:
+        out = _check_output([
+            resource_path("ffprobe.exe"),
+            "-v", "error",
+            "-show_entries",
+            "format=duration"
+            ":stream=codec_type,codec_name,width,height,"
+            "r_frame_rate,sample_rate,channels,pix_fmt",
+            "-of", "default=noprint_wrappers=1",
+            path
+        ], timeout=15).decode(errors="ignore")
+    except Exception:
+        return None
+
+    def _get(pattern, text, default=None):
+        m = re.search(pattern, text)
+        return m.group(1) if m else default
+
+    dur_str = _get(r"duration=([0-9.]+)", out)
+    dur = float(dur_str) if dur_str else 0.0
+
+    width_str  = _get(r"width=(\d+)", out)
+    height_str = _get(r"height=(\d+)", out)
+    fps_str    = _get(r"r_frame_rate=(\S+)", out)
+    codec      = _get(r"codec_name=(\w+)", out, "unknown")
+    sample_rate= _get(r"sample_rate=(\d+)", out, "0")
+    channels   = _get(r"channels=(\d+)", out, "0")
+    pix_fmt    = _get(r"pix_fmt=(\S+)", out, "unknown")
+    audio_flag = "codec_type=audio" in out
+
+    try:
+        w = int(width_str) if width_str else 0
+        h = int(height_str) if height_str else 0
+    except Exception:
+        w = h = 0
+
+    fps = 30.0
+    if fps_str and "/" in fps_str:
+        try:
+            n, d = fps_str.split("/")
+            fps = float(n) / float(d)
+        except Exception:
+            pass
+
+    result = {
+        "dur":         dur,
+        "width":       w,
+        "height":      h,
+        "fps":         round(fps),
+        "codec":       codec,
+        "sample_rate": sample_rate,
+        "channels":    channels,
+        "pix_fmt":     pix_fmt,
+        "has_audio":   audio_flag,
+    }
+
+    with _PROBE_CACHE_LOCK:
+        _PROBE_CACHE[key] = result
+
+    return result
+
+
+# =========================================================
+# 兼容旧接口（其余代码无需改动）
+# =========================================================
+
+VIDEO_INFO_CACHE = {}
+AUDIO_CACHE = {}
+_VIDEO_AUDIO_CACHE_LOCK = threading.Lock()
+
+
+def get_duration(path):
+    info = probe_file(path)
+    return info["dur"] if info else 0
+
+
+def get_video_info(path):
+    with _VIDEO_AUDIO_CACHE_LOCK:
+        if path in VIDEO_INFO_CACHE:
+            return VIDEO_INFO_CACHE[path]
+    info = probe_file(path)
+    if not info or info["width"] == 0:
+        return None
+    tup = (
+        info["width"], info["height"], info["fps"],
+        info["codec"], info["sample_rate"],
+        info["channels"], info["pix_fmt"]
+    )
+    with _VIDEO_AUDIO_CACHE_LOCK:
+        VIDEO_INFO_CACHE[path] = tup
+    return tup
+
+
+def has_audio(path):
+    with _VIDEO_AUDIO_CACHE_LOCK:
+        if path in AUDIO_CACHE:
+            return AUDIO_CACHE[path]
+    info = probe_file(path)
+    result = info["has_audio"] if info else False
+    with _VIDEO_AUDIO_CACHE_LOCK:
+        AUDIO_CACHE[path] = result
+    return result
+
+# =========================================================
+# 并发批量扫描素材
+# 对一批文件路径并发执行 probe_file，UI 回调实时更新进度
+# =========================================================
+
+def scan_materials_parallel(files, on_progress=None, max_workers=8):
+    """
+    files       : 文件路径列表
+    on_progress : 可选回调 fn(done, total)
+    max_workers : 并发线程数，默认 8（IO 密集型）
+    返回 list[dict | None]，顺序与 files 一致。
+    """
+
+    total = len(files)
+    results = [None] * total
+    done_count = 0
+    lock = threading.Lock()
+
+    def _probe(idx, path):
+        return idx, probe_file(path)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {
+            executor.submit(_probe, i, f): i
+            for i, f in enumerate(files)
+        }
+        for fut in as_completed(futures):
+            idx, info = fut.result()
+            results[idx] = info
+            with lock:
+                done_count += 1
+                if on_progress:
+                    on_progress(done_count, total)
+                # 每 50 个文件落盘一次，防止中途崩溃丢失全部 probe 结果
+                if done_count % 50 == 0:
+                    try:
+                        _save_probe_cache()
+                    except Exception:
+                        pass
+
+    # 全部完成后持久化缓存（批量写一次，避免频繁 IO）
+    _save_probe_cache()
+    return results
+
+# =========================================================
+# 带目录 mtime 缓存的 glob 扫描
+# 目录未变化时直接复用上次结果，避免大目录重复扫盘
+# =========================================================
+
+def _dir_tree_signature(d):
+    """
+    目录树签名：根目录 + 所有子目录 mtime 的最大值。
+
+    在 Windows / 多数文件系统上，新增或删除文件会更新其所在目录的 mtime，
+    因此该签名能感知「子目录内新增素材」，解决仅看根目录 mtime
+    导致批次子目录加文件后列表不刷新的问题。
+
+    只遍历目录（不 stat 文件），开销远小于重新 glob 所有文件。
+    """
+    latest = 0.0
+    try:
+        latest = os.path.getmtime(d)
+    except Exception:
+        return None
+    try:
+        for root, subdirs, _files in os.walk(d):
+            for sub in subdirs:
+                try:
+                    m = os.path.getmtime(os.path.join(root, sub))
+                    if m > latest:
+                        latest = m
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return latest
+
+
+# 支持的视频扩展名。素材来源既可以是目录，也可以是单个文件，
+# 判定只用这一份，避免两处改漏导致「列表里有但扫不出来」。
+VIDEO_EXTS = {".mp4", ".mov", ".mkv"}
+
+
+def is_video_file(path: str) -> bool:
+    return os.path.splitext(path or "")[1].lower() in VIDEO_EXTS
+
+
+def scan_files_with_cache(dirs: list) -> list:
+    """
+    扫描素材来源下的视频文件，利用目录树签名缓存避免重复 glob。
+    dirs : 来源列表，目录和单个视频文件混在一起也可以
+    返回去重后的文件路径列表。
+    """
+    global _glob_cache
+
+    all_files = []
+
+    for d in dirs:
+
+        if not d:
+            continue
+
+        # 单个视频文件：直接收录，不用走 glob
+        if os.path.isfile(d):
+            if is_video_file(d):
+                all_files.append(d)
+            continue
+
+        if not os.path.isdir(d):
+            continue
+
+        current_sig = _dir_tree_signature(d)
+
+        cached = _glob_cache.get(d)
+
+        # 目录树签名未变化（含所有子目录），直接复用
+        if cached and cached.get("sig") == current_sig:
+            all_files.extend(cached["files"])
+            continue
+
+        # 重新扫描（扩展名统一从 VIDEO_EXTS 派生，别再写死一份）
+        found = []
+        for ext in sorted(VIDEO_EXTS):
+            found += glob.glob(
+                os.path.join(d, "**", "*" + ext),
+                recursive=True
+            )
+
+        _glob_cache[d] = {
+            "sig": current_sig,
+            "files": found
+        }
+
+        all_files.extend(found)
+
+    # 去重（同一文件可能被多个目录扫到）
+    seen = set()
+    result = []
+    for f in all_files:
+        norm = os.path.normpath(f)
+        if norm not in seen:
+            seen.add(norm)
+            result.append(f)
+
+    return result
+
+def is_uniform(mats):
+
+    base = None
+
+    for m in mats:
+
+        info = get_video_info(m["path"])
+
+        if not info:
+            return False
+
+        if base is None:
+            base = info
+
+        elif info != base:
+            return False
+
+    return True
+
+def file_hash(path):
+    """
+    基于文件内容计算 hash，与路径/文件名无关。
+    只读取头部 + 中部 + 尾部各 64KB，足以区分不同视频，
+    避免读取整个大文件。结果缓存在 probe_cache 里，
+    同一个文件只计算一次。
+    """
+    # 优先从 probe_cache 取已缓存的内容 hash
+    key = _probe_cache_key(path)
+    with _PROBE_CACHE_LOCK:
+        cached = _PROBE_CACHE.get(key)
+        if cached and "content_hash" in cached:
+            return cached["content_hash"]
+
+    try:
+        size = os.path.getsize(path)
+        h = hashlib.md5()
+        chunk = 65536  # 64KB
+
+        with open(path, "rb") as f:
+            # 头部
+            h.update(f.read(chunk))
+            # 中部（文件足够大时）
+            if size > chunk * 2:
+                f.seek(size // 2)
+                h.update(f.read(chunk))
+            # 尾部（文件足够大时）
+            if size > chunk:
+                f.seek(max(0, size - chunk))
+                h.update(f.read(chunk))
+            # 把文件大小也混入，防止极少数碰撞
+            h.update(str(size).encode())
+
+            # 混入时长和分辨率，防止同模板短视频误判为相同文件
+            info = probe_file(path)
+            if info:
+                meta = f"{info['dur']:.3f}_{info['width']}_{info['height']}"
+                h.update(meta.encode())
+
+        result = h.hexdigest()
+
+    except Exception:
+        # 读取失败时回退到路径 hash（降级，不崩溃）
+        result = hashlib.md5(path.encode()).hexdigest()
+
+    # 回写进 probe_cache，下次直接命中
+    with _PROBE_CACHE_LOCK:
+        if key in _PROBE_CACHE:
+            _PROBE_CACHE[key]["content_hash"] = result
+        else:
+            _PROBE_CACHE[key] = {"content_hash": result}
+
+    return result
+
+def similarity(a, b):
+    """计算两个 tuple 的 Jaccard 相似度。
+    传入的 a, b 已是排序好的 tuple（如 combo ids），
+    利用有序性做快速交集/并集计算，避免重复构造 set。
+    """
+    if not a and not b:
+        return 0.0
+    # 利用有序 tuple 做归并遍历，O(n) 且无 set 分配开销
+    i = j = 0
+    inter = 0
+    while i < len(a) and j < len(b):
+        if a[i] < b[j]:
+            i += 1
+        elif a[i] > b[j]:
+            j += 1
+        else:
+            inter += 1
+            i += 1
+            j += 1
+    union = len(a) + len(b) - inter
+    if union == 0:
+        return 0.0
+    return inter / union
+
+
+# =========================================================
+# 单素材出现率（本批次 + 历史）
+# 衡量某个素材在所有已生成视频中"占了多少席位"
+# 返回值：[0, 1]，越高表示该素材越泛滥
+# =========================================================
+
+def material_exposure_rate(mat_hash, use_count, history_use_count, total_slots):
+    """
+    mat_hash         : 素材 hash
+    use_count        : 本批次使用次数 dict {hash: count}
+    history_use_count: 历史使用次数 dict {hash: count}（可传空 dict）
+    total_slots      : 本批次 + 历史 总"槽位数"（所有视频的段数总和）
+    """
+    if total_slots <= 0:
+        return 0.0
+    cur = use_count.get(mat_hash, 0)
+    his = history_use_count.get(mat_hash, 0)
+    return (cur + his) / total_slots
+
+
+def build_history_use_count(history_data):
+    """
+    把历史 JSON 里每条记录的 hash 列表统计成
+    {hash: 出现次数} 字典，供后续 exposure_rate 使用。
+    """
+    counter = {}
+    for record in history_data:
+        for h in record:
+            counter[h] = counter.get(h, 0) + 1
+    return counter
+
+
+# 忽略名单：这些"作者"不计入制作人统计与成片署名
+# 中文关键词允许前缀匹配（运营A、公用组 等）；英文关键词要求词边界，避免误伤 opera 等
+_IGNORED_AUTHORS_CN = ("运营", "公共", "公用")
+_IGNORED_AUTHORS_EN = ("common", "op")
+# 兼容旧引用
+IGNORED_AUTHORS = set(_IGNORED_AUTHORS_CN) | set(_IGNORED_AUTHORS_EN)
+
+
+def _normalize_author(a):
+    """
+    作者名归一化：NFKC（全角→半角，含全角＋、全角空格、全角字母数字）
+    + 去除所有内部空白，避免「张 三 / 张三」「ＡＢＣ / ABC」被当成不同人。
+    """
+    a = unicodedata.normalize("NFKC", a)
+    a = re.sub(r"\s+", "", a)
+    return a.strip()
+
+
+def _is_ignored_author(a):
+    """判断归一化后的作者名是否属于忽略名单。"""
+    al = a.lower()
+    if not al:
+        return True
+    for kw in _IGNORED_AUTHORS_CN:
+        if al.startswith(kw):           # 运营 / 运营A / 公用组
+            return True
+    for kw in _IGNORED_AUTHORS_EN:
+        # 完全相等，或关键词后跟非字母数字（op组、common部门），但不误伤 opera
+        if al == kw or re.match(rf"^{kw}[^a-z0-9]", al):
+            return True
+    return False
+
+
+def get_author(name):
+    """
+    从文件名解析制作人，返回制作人列表（已归一化、去重、剔除忽略名单），无有效制作人返回 []。
+
+    命名规范：月.日-制作人-分类-编号
+        示例：6.13-张三-开头-001.mp4          -> ["张三"]
+        多人协作：6.13-张三+李四-口播机制-001  -> ["张三", "李四"]
+        公用素材：6.13-公用-机制-001           -> []（忽略名单）
+
+    忽略名单（运营/公共/公用/COMMON/OP，支持前缀与词边界）不计入制作人，不参与绩效统计。
+    """
+    result = []
+    try:
+        stem = os.path.splitext(name)[0]
+        # 先整体 NFKC，使全角＋分隔符也能正确拆分
+        stem = unicodedata.normalize("NFKC", stem)
+        parts = stem.split("-")
+        if len(parts) >= 2:
+            raw = parts[1].strip()
+            for a in raw.split("+"):
+                a = _normalize_author(a)
+                # 跳过空、纯数字（普通文件序号）、忽略名单
+                if not a or a.isdigit():
+                    continue
+                if _is_ignored_author(a):
+                    continue
+                if a not in result:
+                    result.append(a)
+    except Exception:
+        pass
+    return result  # 空列表表示公用 / 无有效制作人
+
+
+# =========================================================
+# V12.7 智能命名（smart）
+# 从素材原名里提取「内容段」，拼成 前缀-内容.mp4
+# =========================================================
+
+_NAME_TYPE_WORDS = sorted([
+    "口播促销", "口播机制", "口播赠品", "明星背书", "爆款开头",
+    "口播", "开头", "赠品", "促销", "种草", "机制",
+    "明星", "背书", "达人", "怀旧", "混剪", "展示", "测评", "普通",
+], key=len, reverse=True)
+
+_NAME_TAIL_PARTICLE = "啊呀吧呢哈啦哦嘛咯呗"
+
+_NAME_ILLEGAL = re.compile(r'[\\/:*?"<>|\r\n\t]')
+
+# 名字里带类型时的字头
+_NAME_TYPE_HEAD = {
+    "opener": "开头", "speech_promo": "口播", "speech_mechanism": "口播",
+    "speech_gift": "口播", "seed": "种草", "promo": "促销", "gift": "赠品",
+    "mechanism": "机制", "celebrity": "明星", "nostalgia": "怀旧", "normal": "",
+}
+
+_NAME_PIECE_MAX = 12   # 单条素材内容取多少字
+_NAME_TOTAL_MAX = 32   # 整条成片名里内容段最多多少字
+
+
+def _clean_name_piece(txt):
+    """剥掉内容段尾巴上的：标点 → 序号 → 分类词 → 语气词，循环到不再变化。"""
+    txt = re.sub(r"\s+", "", txt or "")
+    for _ in range(8):
+        before = txt
+        txt = re.sub(r"[！？!?。，,、~～…\.]+$", "", txt)
+        txt = re.sub(r"\d+$", "", txt)
+        for w in _NAME_TYPE_WORDS:
+            if txt.endswith(w):
+                txt = txt[:-len(w)]
+                break
+        if txt and txt[-1] in _NAME_TAIL_PARTICLE and len(txt) > 1:
+            txt = txt[:-1]
+        txt = txt.strip("-_ ")
+        if txt == before:
+            break
+    return txt
+
+
+def extract_name_content(stem):
+    """从素材名取内容段。
+
+    素材命名常见有三种式样（以下均为通用示例，不含真实项目数据）：
+      A 式 3 段  示例品牌 12.8-项目A3-开头示例项目A种草
+      B 式 4 段  示例品牌 12.8-项目A-7-活动只做一次1
+      C 式 5 段  示例品牌 12.9-项目A-7-这一段可省略-1
+
+    规则：只看第 3 段起；从右往左挑第一个洗得干净的段，纯数字段（序号）跳过。
+    """
+    if not stem:
+        return ""
+    s = stem.replace("－", "-").replace("—", "-").replace("−", "-")
+    parts = s.split("-")
+    if len(parts) < 3:
+        return ""
+    for seg in reversed(parts[2:]):
+        if re.fullmatch(r"[\d\s]*", seg):
+            continue
+        c = _clean_name_piece(seg)
+        if len(c) >= 2:
+            return c
+    return ""
+
+
+def sanitize_name_stem(name):
+    """文件名净化：全角转半角，非法字符换下划线，首尾不留分隔符。"""
+    s = unicodedata.normalize("NFKC", name or "")
+    s = _NAME_ILLEGAL.sub("_", s)
+    s = re.sub(r"[-_ ]{2,}", "-", s)
+    return s.strip("-_ .")
+
+
+def build_smart_out_name(prefix, items, author, date, out_dir,
+                         used_names=None, with_type=False):
+    """智能命名：{前缀}-{素材内容}.mp4
+
+    前缀为空时退回「日期-作者-素材内容」。
+    重名自动补 _2/_3，不覆盖已有文件。
+    """
+    base = sanitize_name_stem(prefix)
+    if not base:
+        base = sanitize_name_stem(f"{date}-{author}")
+
+    contents, heads, seen = [], [], set()
+    for m in items:
+        c = extract_name_content(os.path.splitext(m.get("name", ""))[0])
+        if not c:
+            continue
+        c = c[:_NAME_PIECE_MAX]
+        if c in seen:
+            continue
+        seen.add(c)
+        contents.append(c)
+        h = _NAME_TYPE_HEAD.get(m.get("type", ""), "")
+        if h:
+            heads.append(h)
+
+    seg = []
+    if with_type and heads:
+        seg.append("".join(dict.fromkeys(heads)))
+    body = "".join(contents)[:_NAME_TOTAL_MAX]
+    if body:
+        seg.append(body)
+
+    # 类型字头与内容直接相连（示例：…-口播种草内容段示例）
+    tail = "".join(seg)
+    if tail:
+        stem = sanitize_name_stem(f"{base}-{tail}")
+    else:
+        stem = sanitize_name_stem(base)
+    if not stem:
+        stem = sanitize_name_stem(f"{date}-{author}")
+
+    fn = stem + ".mp4"
+    if used_names is not None:
+        n = 2
+        while fn in used_names or os.path.exists(os.path.join(out_dir, fn)):
+            fn = f"{stem}_{n}.mp4"
+            n += 1
+        used_names.add(fn)
+    return fn
+
+
+# =========================================================
+# 素材类型识别
+# =========================================================
+
+def _category_dir_segments(path, roots):
+    """
+    返回用于分类匹配的目录段（小写，从浅到深）。
+
+    为避免被「输入根目录的上级路径」误伤（例如根目录恰好位于
+    D:/促销活动项目/... 之下），只截取【输入根目录基名 ~ 文件父目录】
+    这一段；上级目录一律忽略。
+
+    若 path 不在任何已知 roots 之下（roots 为空或不匹配），
+    则退化为「最靠近文件的若干级目录」（默认 4 级）作为安全兜底。
+    """
+    dir_path = os.path.dirname(os.path.normpath(path))
+
+    best_parent = None  # 命中根目录的「上一级」，需被裁掉
+    for d in (roots or []):
+        if not d:
+            continue
+        dn = os.path.normpath(d)
+        # 素材来源里可能混着单个视频文件，它不可能作为某个文件所属的根目录
+        if not os.path.isdir(dn):
+            continue
+        # path 是否位于 dn 之下（或等于 dn）
+        if dir_path == dn or dir_path.startswith(dn + os.sep):
+            parent = os.path.dirname(dn)
+            # 取匹配最深（路径最长）的根，结果最精确
+            if best_parent is None or len(parent) > len(best_parent):
+                best_parent = parent
+
+    if best_parent is not None and dir_path.startswith(best_parent):
+        rel = dir_path[len(best_parent):]
+        segs = [p.lower() for p in rel.replace("\\", "/").split("/") if p]
+    else:
+        # 兜底：仅取最靠近文件的 4 级目录，降低祖先误判概率
+        all_segs = [p.lower() for p in dir_path.replace("\\", "/").split("/") if p]
+        segs = all_segs[-4:]
+
+    return segs
+
+
+def detect_type(path, roots=None):
+    """
+    素材类型识别（V12.3 增强版）。
+
+    优先级（从高到低）：
+      1. 文件夹类型识别：若素材所在文件夹或祖先文件夹命名包含明确类型关键词
+         （如"种草"、"口播"、"促销"等），则该文件夹内所有素材均判定为该类型。
+         从最靠近文件的子目录向上回溯，命中即止。
+      2. 文件名类型兜底：若目录未命中，则按文件名关键词匹配。
+      3. 默认 "normal"：以上均未命中时返回。
+
+    支持「分类文件夹 + 批次子目录」结构：
+        种草/6.15-6.19/xxx.mp4  → 识别为 seed
+    """
+
+    # =================================================
+    # 文件名（用于兜底匹配）
+    # =================================================
+
+    filename = os.path.basename(path).lower()
+
+    # =================================================
+    # 路径目录段（从浅到深）
+    # 仅在「输入根目录及其子目录」范围内回溯，避免被上级路径误伤。
+    # =================================================
+
+    if roots is None:
+        roots = input_dirs
+
+    dir_segs = _category_dir_segments(path, roots)
+
+    # =================================================
+    # 分类映射（顺序敏感：复合词必须在单字词之前）
+    # =================================================
+
+    mapping = {
+
+        # ===== 三段口播（必须在"促销"之前）=====
+        "口播促销":     "speech_promo",
+        "口播机制":     "speech_mechanism",
+        "口播赠品":     "speech_gift",
+
+        # ===== 口播（独立，必须在"促销"之前以保证"口播促销"优先匹配）=====
+        "口播":         "speech_promo",  # "口播"=口播促销，包含口播话术+促销引导内容
+
+        # ===== 明星（复合词优先）=====
+        "明星背书":     "celebrity",
+        "明星":         "celebrity",
+        "背书":         "celebrity",
+        "达人":         "celebrity",
+        "KOL":          "celebrity",
+
+        # ===== 主结构 =====
+        "开头":         "opener",
+        "赠品":         "gift",
+        "促销":         "promo",      # 单独的"促销"放在口播之后
+        "种草":         "seed",
+        "机制":         "mechanism",
+
+        # ===== 其他 =====
+        "怀旧":         "nostalgia",
+        "普通":         "normal",
+
+        # ===== V12.3 新增文件夹类型关键词（与上方有交集，作为文件夹场景的兜底补充）=====
+        "混剪":         "normal",
+        "展示":         "normal",
+        "测评":         "normal",
+    }
+
+    # =================================================
+    # 优先级 1：文件夹类型识别（从最靠近文件的子目录向上回溯）
+    # 若某个目录段直接等于映射中的某个 key（精确匹配），则该文件夹
+    # 内所有素材无条件判定为该 key 对应的类型。
+    # 其次才做 contains 匹配作为兜底。
+    # =================================================
+
+    for seg in reversed(dir_segs):
+        seg_lower = seg.lower()
+
+        # 精确匹配：目录名完全等于映射 key
+        for k, v in mapping.items():
+            if seg_lower == k.lower():
+                return v
+
+    # 宽松匹配：目录名包含映射 key
+    for seg in reversed(dir_segs):
+        seg_lower = seg.lower()
+        for k, v in mapping.items():
+            if k.lower() in seg_lower:
+                return v
+
+    # =================================================
+    # 优先级 2：文件名分类兜底
+    # =================================================
+
+    for k, v in mapping.items():
+
+        if k.lower() in filename:
+
+            return v
+
+    # =================================================
+    # 优先级 3：默认类型
+    # =================================================
+
+    return "normal"
+
+# =========================================================
+# 概率权重
+# =========================================================
+
+def get_weight(t):
+
+    weights = {
+
+        "opener": 6,
+
+        "gift": 5,
+
+        "promo": 7,
+
+        # ===== 三段口播 =====
+
+        "speech_promo": 8,
+
+        "speech_mechanism": 8,
+
+        "speech_gift": 8,
+
+        # ===== 后半段 =====
+
+        "nostalgia": 4,
+
+        "mechanism": 5,
+
+        "seed": 6,
+
+        "celebrity": 6,
+
+        "normal": 3
+    }
+
+    return weights.get(t, 1)
+
+
+# =========================================================
+# 文件名关键词附加权重
+# 用于在同类型素材之间区分优先级，关键词在文件名或父文件夹名中
+# 均可识别，大小写不敏感。
+#
+# 规则：
+#   优先类  (+6)：优先、必选、主推、精选、best、top、featured
+#   新素材类(+4)：新、new、最新、新版、v2、v3...（v+数字）
+#   普通     (+0)：无关键词，不加也不减
+#   旧/备用 (-2)：旧、备用、废弃、old、bak、backup、backup
+#
+# 最终 weight = get_weight(type) + get_name_bonus(name)
+# =========================================================
+
+def get_name_bonus(name):
+    """
+    从文件名（含父文件夹名）识别优先级关键词，返回权重加成。
+    传入完整路径，同时识别文件名和父文件夹名。
+    """
+
+    # 只取文件名（不含扩展名）+ 直接父文件夹名，避免路径深层目录误匹配
+    basename = os.path.splitext(os.path.basename(name))[0].lower()
+    folder   = os.path.basename(os.path.dirname(name)).lower()
+    text     = basename + " " + folder
+
+    # =====================================================
+    # 优先级最高：强制优先类 (+6)
+    # 用词边界匹配英文关键词，避免误匹配路径中的无关单词
+    # =====================================================
+
+    cn_priority = ["优先", "必选", "主推", "精选"]
+    en_priority = [r"\bbest\b", r"\bfeatured\b", r"\btop\b"]
+
+    for kw in cn_priority:
+        if kw in text:
+            return 6
+
+    for pattern in en_priority:
+        if re.search(pattern, text):
+            return 6
+
+    # =====================================================
+    # 新素材类 (+4)
+    # 中文"新"要求独立出现（前后非汉字），避免"创新""新鲜"误触
+    # =====================================================
+
+    if re.search(r"(?<![^\W\d_\u4e00-\u9fff])新(?![^\W\d_\u4e00-\u9fff])", text):
+        return 4
+    for kw in ["最新", "新版"]:
+        if kw in text:
+            return 4
+    if re.search(r"\bnew\b", text):
+        return 4
+    # v + 纯数字（如 v2、v3）视为新版本
+    if re.search(r"\bv\d+\b", text):
+        return 4
+
+    # =====================================================
+    # 旧/备用类 (-2)
+    # =====================================================
+
+    cn_old = ["旧", "备用", "废弃", "暂停"]
+    en_old = [r"\bold\b", r"\bbak\b", r"\bbackup\b"]
+
+    for kw in cn_old:
+        if kw in text:
+            return -2
+
+    for pattern in en_old:
+        if re.search(pattern, text):
+            return -2
+
+    return 0
+
+
+# =========================================================
+# 文件时间权重加成
+# 相对素材库最新文件的新旧程度分级加成
+# 30天内 +4 / 90天内 +2 / 180天内 +1 / 180天以上 +0
+# =========================================================
+
+def get_time_bonus(path, newest_mtime):
+    """
+    newest_mtime : 当前素材库中 mtime 最大值（秒），
+                   由调用方一次性计算传入，避免重复 stat
+    """
+    try:
+        mtime = os.path.getmtime(path)
+        age_days = (newest_mtime - mtime) / 86400
+
+        if age_days <= 30:
+            return 4
+        elif age_days <= 90:
+            return 2
+        elif age_days <= 180:
+            return 1
+        else:
+            return 0
+    except Exception:
+        return 0
+
+
+# =========================================================
+# 本周新素材权重加成（建设期：优先消耗本周投产素材）
+# 命中本自然周（ISO 周一~周日）才加成：
+#   1) 优先解析命名中的「月.日」（如 6.13-张三-开头-001）→ +5
+#   2) 命名无日期时，回退到文件 mtime 是否落在本周   → +3
+# 与 get_time_bonus（30 天广义新素材）叠加，互为补充
+# =========================================================
+
+_WEEK_DATE_RE = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})(?!\d)")
+
+
+def get_week_bonus(path):
+    """
+    返回本周新素材加成：命名日期命中本周 +5；否则 mtime 命中本周 +3；都未命中 0。
+    """
+    today = date.today()
+    cur_iso = today.isocalendar()[:2]  # (ISO 年, ISO 周)
+
+    name = os.path.splitext(os.path.basename(path))[0]
+    m = _WEEK_DATE_RE.match(name)
+    if m:
+        mm, dd = int(m.group(1)), int(m.group(2))
+        # 文件名无年份，取「不晚于今天」的最近一个合理日期（处理跨年）
+        for y in (today.year, today.year - 1):
+            try:
+                cand = date(y, mm, dd)
+            except ValueError:
+                continue
+            if cand <= today:
+                return 5 if cand.isocalendar()[:2] == cur_iso else 0
+        # 命名日期非法 → 落到 mtime 判断
+
+    try:
+        mt = datetime.fromtimestamp(os.path.getmtime(path)).date()
+        if mt.isocalendar()[:2] == cur_iso:
+            return 3
+    except Exception:
+        pass
+    return 0
+
+
+def weighted_pick(pool):
+
+    if not pool:
+        return None
+
+    # 前缀和数组：O(n) 构建，O(log n) 二分查找
+    weights = [max(m.get("weight", 1), 0) for m in pool]
+    total = sum(weights)
+
+    # =================================================
+    # 防止 total = 0
+    # =================================================
+
+    if total <= 0:
+        return random.choice(pool)
+
+    # 构建前缀和
+    prefix = [0] * len(weights)
+    acc = 0
+    for i, w in enumerate(weights):
+        acc += w
+        prefix[i] = acc
+
+    r = random.uniform(0, total)
+
+    # 二分查找：找到第一个 prefix[i] >= r 的位置
+    idx = bisect.bisect_left(prefix, r)
+
+    return pool[idx]
+
+# =========================================================
+# 预估
+# =========================================================
+
+def estimate_capacity(mats, cfg, dynamic_max_use=None):
+    """
+    预估可生成条数，约束条件与 build_combos 完全一致：
+    同时考虑 max_use 复用限制 和 exposure 曝光率限制，
+    确保预估值与实际生成结果吻合。
+    """
+    effective_max_use = dynamic_max_use if dynamic_max_use is not None else MAX_USE
+
+    if not mats:
+        return 0
+
+    MATERIAL_EXPOSURE_LIMIT = 0.35
+
+    # exposure 约束：每个素材最多占总槽位的 35%
+    # 反推：total_slots * 0.35 >= 1 次使用
+    # 即 total_slots >= 1/0.35 ≈ 2.86，取整为 3
+    # 每个素材最多被用 floor(total_slots * 0.35) 次
+    # 用最保守的估算：假设所有素材都被均匀使用
+    n_mats = len(mats)
+
+    if cfg["mode"] == "formula":
+        formula = _active_formula(cfg) or FORMULA_A
+
+        avg_seg = len(formula)
+        type_count = {}
+        for m in mats:
+            t = m.get("type", "normal")
+            type_count[t] = type_count.get(t, 0) + 1
+
+        need = {}
+        for t in formula:
+            need[t] = need.get(t, 0) + 1
+
+        caps = []
+        for t, count in need.items():
+            have = type_count.get(t, 0)
+            caps.append((have * effective_max_use) // count)
+
+        if not caps:
+            return 0
+
+        formula_cap = min(caps)
+
+        # =================================================
+        # 曝光率约束对「固定公式」不构成条数上限：
+        #   某类素材每条用 count 个、共 have 个，平均每素材使用
+        #   次数 = result*count/have；约束为 ≤ 0.35*result*avg_seg。
+        #   两边的 result 约掉 → count/have ≤ 0.35*avg_seg，
+        #   与结果条数无关（要么恒成立，要么恒不成立）。
+        # 因此公式模式的可生成条数由 max_use（formula_cap）决定。
+        # 仅当某类素材稀少到连曝光下限都无法满足时，标记为不可行。
+        # =================================================
+        for t, count in need.items():
+            have = type_count.get(t, 0)
+            if have > 0 and (count / have) > (MATERIAL_EXPOSURE_LIMIT * avg_seg):
+                return 0
+
+        return formula_cap
+
+    if cfg["mode"] == "seg":
+        if cfg["seg"] <= 0:
+            return 0
+        seg = cfg["seg"]
+        max_use_cap = (n_mats * effective_max_use) // seg
+        # exposure 约束
+        exposure_cap = int(n_mats * MATERIAL_EXPOSURE_LIMIT * effective_max_use)
+        return min(max_use_cap, exposure_cap)
+
+    # time 模式
+    total = sum(m["dur"] for m in mats)
+    if cfg["min"] <= 0:
+        return 0
+    return int(total // cfg["min"])
+
+# =========================================================
+# 历史记录（JSONL 格式，一行一条，追加写入）
+# 兼容旧版 JSON 数组格式，自动迁移
+# =========================================================
+
+HISTORY_MAX_LINES = 50000  # 最多保留条数
+
+def save_history(ids, *, project="", stitch="", fmt="", segs=0, seg_types="",
+                 authors=None, author_stats=None):
+    """追加单条记录（JSONL），超过上限时截断旧记录。
+    格式：{"ts":..., "project":..., "stitch":..., "fmt":..., "segs":..., "seg_types":...,
+          "authors":[...], "author_stats":{作者:{分类:次数}}, "ids":[...]}
+    authors/author_stats 用于制作人贡献统计、月度排行、爆款归因、绩效考核。
+    """
+    record = {
+        "ts":           datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "project":      project,
+        "stitch":       stitch,
+        "fmt":          fmt,
+        "segs":         segs,
+        "seg_types":    seg_types,
+        "authors":      authors or [],
+        "author_stats": author_stats or {},
+        "ids":          list(ids),
+    }
+    new_line = json.dumps(record, ensure_ascii=False)
+    # 检查行数，超限时截断
+    if os.path.exists(history_file):
+        try:
+            with open(history_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+            # 兼容旧版 JSON 数组（[[...],[...]] 格式），先迁移到 JSONL
+            # 注意：JSONL 每行也以 ["hash",...] 开头，不能用 startswith("[")
+            if lines and lines[0].strip().startswith("[["):
+                old_data = json.loads("".join(lines))
+                lines = [
+                    json.dumps(row, ensure_ascii=False) + "\n"
+                    for row in old_data
+                ]
+                with open(history_file, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+            if len(lines) >= HISTORY_MAX_LINES:
+                # 保留最新的后半段
+                keep = lines[-(HISTORY_MAX_LINES // 2):]
+                with open(history_file, "w", encoding="utf-8") as f:
+                    f.writelines(keep)
+        except Exception:
+            pass
+    with open(history_file, "a", encoding="utf-8") as f:
+        f.write(new_line + "\n")
+
+
+def build_history_data_raw():
+    """供 run() 使用，返回原始列表 list of list（仅 ids 部分，兼容旧格式）"""
+    if not os.path.exists(history_file):
+        return []
+    try:
+        result = []
+        with open(history_file, "r", encoding="utf-8") as f:
+            content = f.read().strip()
+        if not content:
+            return []
+        # 旧版格式是 [[...],[...]] 整体 JSON 数组，JSONL 每行是 ["hash",...] 不能混淆
+        if content.startswith("[["):
+            return json.loads(content)
+        for line in content.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            # 新格式 dict → 取 ids；旧 JSONL list → 直接用
+            result.append(obj["ids"] if isinstance(obj, dict) else obj)
+        return result
+    except Exception:
+        return []
+
+
+def build_history_records():
+    """供历史面板使用，返回完整记录列表（dict），含元数据"""
+    if not os.path.exists(history_file):
+        return []
+    try:
+        result = []
+        with open(history_file, "r", encoding="utf-8") as f:
+            content = f.read().strip()
+        if not content:
+            return []
+        if content.startswith("[["):
+            # 极旧格式：仅 ids，无元数据
+            for ids in json.loads(content):
+                result.append({"ts": "", "project": "", "stitch": "", "fmt": "",
+                               "segs": len(ids), "seg_types": "", "ids": ids})
+            return result
+        for line in content.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                result.append(obj)
+            else:
+                # 旧 JSONL 格式：plain list of hashes
+                result.append({"ts": "", "project": "", "stitch": "", "fmt": "",
+                               "segs": len(obj), "seg_types": "", "ids": obj})
+        return result
+    except Exception:
+        return []
+
+# =========================================================
+# 公式化模式
+# =========================================================
+
+FORMULA_A = [
+
+    "opener",
+
+    "gift",
+
+    "promo",
+
+    "speech_promo",
+
+    "speech_mechanism",
+
+    "speech_gift",
+
+    "seed",
+
+    "mechanism"
+]
+
+FORMULA_B = [
+
+    "opener",
+
+    "gift",
+
+    "promo",
+
+    "speech_promo",
+
+    "speech_mechanism",
+
+    "speech_gift",
+
+    "seed",
+
+    "celebrity",
+
+    "mechanism"
+]
+
+# =========================================================
+# 自定义公式
+# =========================================================
+
+FORMULA_CUSTOM = []
+
+# 时长模式段数范围
+TIME_SEG_RANGE = (3, 6)
+
+# =========================================================
+# 可选结构类型
+# =========================================================
+
+FORMULA_TYPES = {
+
+    "开头": "opener",
+
+    "赠品": "gift",
+
+    "促销": "promo",
+
+    "口播促销": "speech_promo",
+
+    "口播机制": "speech_mechanism",
+
+    "口播赠品": "speech_gift",
+
+    "种草": "seed",
+
+    "机制": "mechanism",
+
+    "怀旧": "nostalgia",
+
+    "明星背书": "celebrity",
+
+    "普通": "normal"
+}
+
+# =========================================================
+# 类型中英文映射（全局统一，避免多处重复定义）
+# =========================================================
+_TYPE_CN = {
+    "opener":           "开头",
+    "gift":             "赠品",
+    "promo":            "促销",
+    "speech_promo":     "口播促销",
+    "speech_mechanism": "口播机制",
+    "speech_gift":      "口播赠品",
+    "seed":             "种草",
+    "mechanism":        "机制",
+    "nostalgia":        "怀旧",
+    "celebrity":        "明星背书",
+    "normal":           "普通",
+}
+
+# 反向映射：英文 → 中文（基于 FORMULA_TYPES，只算一次）
+_TYPE_CN_REV = {v: k for k, v in FORMULA_TYPES.items()}
+# 补充 normal（FORMULA_TYPES 中没有）
+_TYPE_CN_REV["normal"] = "普通"
+
+def build_formula_combo(mats, formula):
+
+    combo = []
+
+    used = set()
+
+    for t in formula:
+
+        pool = [
+
+            m for m in mats
+
+            if m["type"] == t
+            and m["path"] not in used
+        ]
+
+        if not pool:
+            return []
+
+        pick = weighted_pick(pool) or random.choice(pool)
+
+        combo.append(pick)
+
+        used.add(pick["path"])
+
+    return combo
+
+# =========================================================
+# 素材库阶段自适应（建设期 / 中期 / 稳定期）
+# 以「公式涉及分类的平均每类素材量 C」为驱动指标，
+# 对应执行方案 50 / 100 条的重复度阶段分界：
+#   建设期  C < 50   重复风险高 → 相似度更严、比对历史、复用封顶低
+#   中期    50~100   逐步脱险   → 适中
+#   稳定期  C > 100  已稳定     → 放松阈值、关历史比对、提性能
+# 非公式模式维持原有行为（不引入自适应，避免影响次要链路）。
+# =========================================================
+
+def library_stage(mats, formula):
+    """
+    返回当前素材库阶段的自适应参数：
+      sim_limit    组合相似度阈值（越小越严，> 阈值即判重复）
+      hist_window  与最近 N 条历史比对相似度；0 表示关闭
+      max_use_cap  单素材本批次复用次数封顶
+      stage        阶段名（用于展示/日志）
+    """
+    if formula:
+        cats = set(formula)
+        type_count = {}
+        for m in mats:
+            t = m.get("type", "normal")
+            if t in cats:
+                type_count[t] = type_count.get(t, 0) + 1
+        # 平均每类（含数量为 0 的分类，真实反映短板）
+        c = sum(type_count.get(t, 0) for t in cats) / max(len(cats), 1)
+    else:
+        # 非公式模式：保持现有行为（中性参数）
+        return {
+            "sim_limit": SIM_LIMIT,
+            "hist_window": 0,
+            "max_use_cap": 999,
+            "stage": "—",
+        }
+
+    if c < 50:
+        return {"sim_limit": 0.55, "hist_window": 150, "max_use_cap": 3, "stage": "建设期"}
+    elif c <= 100:
+        return {"sim_limit": 0.60, "hist_window": 400, "max_use_cap": 4, "stage": "中期"}
+    else:
+        return {"sim_limit": 0.65, "hist_window": 0, "max_use_cap": 6, "stage": "稳定期"}
+
+
+def _active_formula(cfg):
+    """根据 cfg 解析当前生效的公式；非公式模式返回 None。"""
+    if cfg.get("mode") != "formula":
+        return None
+    ft = cfg.get("formula_type")
+    if ft == "B":
+        return FORMULA_B
+    if ft == "CUSTOM":
+        return FORMULA_CUSTOM
+    return FORMULA_A
+
+# =========================================================
+# 动态复用限制
+# =========================================================
+
+def calculate_dynamic_max_use(
+    target_count,
+    avg_segments,
+    all_materials,
+    history_data,
+    formula=None
+):
+
+    total_mats_count = len(all_materials)
+
+    if total_mats_count == 0:
+        return 3
+
+    # =================================================
+    # 历史素材使用统计
+    # =================================================
+
+    total_history_used = 0
+
+    for record in history_data:
+
+        total_history_used += len(record)
+
+    # =================================================
+    # 本次任务需求
+    # =================================================
+
+    new_task_demand = (
+        target_count * avg_segments
+    )
+
+    # =================================================
+    # 动态复用（原有公式）
+    # =================================================
+
+    dynamic_limit = math.ceil(
+
+        (
+            total_history_used +
+            new_task_demand
+        )
+
+        / total_mats_count
+
+    ) + 1
+
+    base = max(3, dynamic_limit)
+
+    # =================================================
+    # 阶段封顶 + 产能下限夹逼
+    #   上限：按素材库阶段封顶，阻止长期无限膨胀
+    #   下限：保证最弱分类仍能凑够目标条数（产能优先）
+    # =================================================
+
+    cap = library_stage(all_materials, formula)["max_use_cap"]
+    capped = min(base, cap)
+
+    feasibility_floor = 3
+    if formula:
+        need = {}
+        for t in formula:
+            need[t] = need.get(t, 0) + 1
+        type_count = {}
+        for m in all_materials:
+            tt = m.get("type", "normal")
+            if tt in need:
+                type_count[tt] = type_count.get(tt, 0) + 1
+        floors = []
+        for t, cnt in need.items():
+            have = type_count.get(t, 0)
+            if have > 0:
+                floors.append(math.ceil(target_count * cnt / have))
+        if floors:
+            feasibility_floor = max(floors)
+
+    return max(3, capped, feasibility_floor)
+
+# =========================================================
+# 健康值
+# =========================================================
+
+def get_health_text(max_use):
+
+    if max_use <= 3:
+
+        return (
+            "优秀",
+            "素材库状态极佳，原创度高"
+        )
+
+    elif max_use <= 6:
+
+        return (
+            "一般",
+            "素材复用率开始升高，建议补充素材"
+        )
+
+    else:
+
+        return (
+            "危险",
+            "素材库严重透支，重复风险较高"
+        )
+
+# =========================================================
+# 核心组合逻辑
+# =========================================================
+
+def build_combos(mats, cfg, max_use, history_data=None):
+    """
+    history_data: 原始历史记录列表（list of list），用于计算
+                  单素材历史曝光率。若不传则退化为原有行为。
+
+    新增约束：MATERIAL_EXPOSURE_LIMIT
+        某个素材在（历史 + 本批次）全部槽位中出现的比例
+        不得超过该阈值，防止个别素材霸占大量成片。
+        推荐值 0.35（即最多出现在 35% 的总槽位里）。
+    """
+
+    # 单素材在所有槽位中最大曝光比例（含历史）
+    MATERIAL_EXPOSURE_LIMIT = 0.35
+
+    combos = []
+
+    used = set()
+
+    # 本批次各素材使用次数（按 hash）
+    use_count = {}
+
+    # -------------------------------------------------------
+    # 历史数据（由调用方传入，避免重复读盘）
+    # 精确去重集合直接由 history_data 构建
+    # -------------------------------------------------------
+
+    history_data = history_data or []
+
+    history = set(tuple(sorted(r)) for r in history_data)
+
+    history_use_count = build_history_use_count(history_data)
+
+    history_total_slots = sum(len(r) for r in history_data)
+
+    # -------------------------------------------------------
+    # 素材库阶段自适应：相似度阈值 + 历史相似度窗口
+    # -------------------------------------------------------
+
+    _stage = library_stage(mats, _active_formula(cfg))
+    sim_limit = _stage["sim_limit"]
+    hist_window = _stage["hist_window"]
+
+    # 仅在建设期/中期启用：与最近 N 条历史比对相似度，抑制跨批次近似片
+    recent_history = (
+        [tuple(sorted(r)) for r in history_data[-hist_window:]]
+        if hist_window > 0 else []
+    )
+
+    log_info(
+        f"[阶段] {_stage['stage']}  相似度阈值={sim_limit}  "
+        f"历史相似窗口={hist_window}  复用上限={max_use}"
+    )
+
+    attempts = 0
+
+    # =================================================
+    # 连续失败熔断
+    # =================================================
+
+    fail_streak = 0
+
+    # =================================================
+    # 降低无意义空转
+    # =================================================
+
+    MAX_ATTEMPTS_DYNAMIC = max(cfg["count"] * 400, 2000)
+
+    stats = {
+
+        "duplicate": 0,
+
+        "history": 0,
+
+        "similar": 0,
+
+        "hist_similar": 0,
+
+        "overuse": 0,
+
+        "exposure": 0,
+
+        "invalid": 0,
+
+        # 时长模式：凑不进 min~max 区间被丢弃的次数（V12.6 修复新增）
+        "duration": 0,
+
+        # V13.2：勾了「只用开头素材打头」但拿不到可用开头素材的次数
+        "opener": 0
+    }
+
+    # V13.2：勾了「仅限开头素材在开头」，但素材库里压根没有「开头」类型素材
+    # → 直接返回空结果，不用空转几千次
+    if (
+        cfg.get("opener_only", False)
+        and cfg.get("mode", "time") in ("seg", "time")
+        and not any(m["type"] == "opener" for m in mats)
+    ):
+        stats["opener"] += 1
+        log_info(
+            "[提示] 已勾选「仅用开头素材打头」，但素材里没有识别到「开头」类型素材，本次不生成"
+        )
+        return combos, stats
+
+    while (
+        len(combos) < cfg["count"]
+        and attempts < MAX_ATTEMPTS_DYNAMIC
+    ):
+
+        # =================================================
+        # 熔断：组合空间耗尽
+        # =================================================
+
+        if fail_streak > 3000:
+
+            log_info(
+                "组合空间疑似耗尽，提前终止生成"
+            )
+
+            break
+
+        attempts += 1
+
+        combo = []
+
+        # =================================================
+        # formula 模式
+        # =================================================
+
+        if cfg["mode"] == "formula":
+
+            formula = _active_formula(cfg) or FORMULA_A
+
+            combo = build_formula_combo(
+                mats,
+                formula
+            )
+
+            if len(combo) != len(formula):
+
+                stats["invalid"] += 1
+
+                fail_streak += 1
+
+                continue
+
+        # =================================================
+        # 普通模式
+        # =================================================
+
+        else:
+
+            # =================================================
+            # 时长模式：按目标时长正向累积，上限先卡死
+            # =================================================
+            # 旧逻辑是「先按 TIME_SEG_RANGE 随机拼 3~6 段打底，
+            # 不够再用 while 补」：
+            #   段数跟 min/max 完全无关；
+            #   补段又是「加完再看超没超」，超了只 break、不撤销。
+            # 于是 min/max 只决定要不要补，不决定要不要砍——
+            # 界面上填 40~50 秒，实际能出 2 分钟。
+            # 现在改成从空组合开始，只往「加进去还不超上限」的素材里挑，
+            # 最后总时长不在区间内就整条丢弃：宁可少出一条，不出超长片。
+
+            if cfg["mode"] == "time":
+
+                lo = int(cfg["min"])
+                hi = int(cfg["max"])
+
+                if hi < lo:
+                    lo, hi = hi, lo
+
+                # 目标在区间内随机取，避免每条都刚好卡在最小值上
+                target = random.uniform(lo, hi)
+
+                # 单条素材就超过上限的直接排除（永远塞不进去）
+                pool = [
+                    m for m in mats
+                    if m.get("dur", 0) > 0 and m["dur"] <= hi
+                ]
+
+                random.shuffle(pool)
+
+                total = 0.0
+
+                # 段数只做异常兜底（正常素材不会碰到）：碎片素材凑时长
+                # 段数会自然变多，那是数学结果，不该被人为砍断
+                MAX_TIME_SEGS = 60
+
+                # V13.2：本条的「开头素材」是否缺席（勾了 opener_only 才会用到）
+                opener_fail = False
+
+                while pool and len(combo) < MAX_TIME_SEGS:
+
+                    fit = [
+                        m for m in pool
+                        if total + m["dur"] <= hi
+                    ]
+
+                    if not fit:
+                        break
+
+                    # 开场段优先 opener（只在第一段生效，不影响时长合规）
+                    if not combo:
+                        openers = [m for m in fit if m["type"] == "opener"]
+                        if cfg.get("opener_only", False):
+                            # 仅限开头素材打头：第一段不是开头就作废这一条
+                            if not openers:
+                                opener_fail = True
+                                break
+                            fit = openers
+                        elif openers and random.random() < 0.45:
+                            fit = openers
+
+                    # V12.3 类型限制模式：同一条中每种素材类型最多出现一次
+                    if cfg.get("type_limit", False):
+                        used_types = {m["type"] for m in combo}
+                        typed = [m for m in fit if m["type"] not in used_types]
+                        if typed:
+                            fit = typed
+
+                    pick = weighted_pick(fit)
+
+                    if not pick:
+                        break
+
+                    combo.append(pick)
+
+                    total += pick["dur"]
+
+                    pool.remove(pick)
+
+                    if total >= target:
+                        break
+
+                # 勾了 opener_only 却挑不到开头素材（比如剩下的开头素材时长放不下）
+                if opener_fail:
+
+                    stats["opener"] += 1
+
+                    fail_streak += 1
+
+                    continue
+
+                # 凑不进区间就不要这条
+                if not (lo <= total <= hi):
+
+                    stats["duration"] += 1
+
+                    fail_streak += 1
+
+                    continue
+
+            # =================================================
+            # 段数模式
+            # =================================================
+
+            else:
+
+                target_seg = cfg["seg"]
+
+                pool = mats[:]
+
+                random.shuffle(pool)
+
+                # V12.7：首段优先用「还能用」的开头素材
+                # 还能用 = 本批次使用次数还没到 max_use
+                # 都用完了自然退回后面的随机补段，不会拖垮产能
+                #
+                # V13.2：勾了「仅限开头素材在开头」后不再退回随机：
+                # 没有可用开头素材就整条作废，素材耗尽时直接停手
+                #
+                # V13.6：未勾选时和时长模式保持同一口径——只有 45% 概率优先
+                # 挑开头素材，其余情况按常规权重从全部素材里随机挑首段；
+                # 不再无条件全部以开头素材打头，也不再沿用勾选时的剩余次数权重。
+                if target_seg >= 1:
+                    _opener_pool = [
+                        m for m in mats
+                        if m["type"] == "opener"
+                        and use_count.get(m["hash"], 0) < max_use
+                    ]
+                    _first = None
+                    if cfg.get("opener_only", False):
+                        if _opener_pool:
+                            # 强制开头：按剩余可用次数加权，让开头素材消耗更均匀
+                            _weights = [
+                                max(1, max_use - use_count.get(m["hash"], 0))
+                                for m in _opener_pool
+                            ]
+                            _first = random.choices(_opener_pool, weights=_weights)[0]
+                        else:
+                            # 开头素材已经全部用满复用上限，后面的尝试也不会有结果
+                            stats["opener"] += 1
+                            log_info(
+                                "[提示] 已勾选「仅用开头素材打头」，可用的「开头」素材已经用满复用上限，提前结束生成"
+                            )
+                            break
+                    elif _opener_pool and random.random() < 0.45:
+                        # 未勾选：优先挑开头素材，但使用常规权重，且不是必选
+                        _first = weighted_pick(_opener_pool)
+
+                    if _first is not None:
+                        combo.append(_first)
+                        if _first in pool:
+                            pool.remove(_first)
+
+                while len(combo) < target_seg:
+
+                    remain = [
+
+                        m for m in pool
+                        if m not in combo
+                    ]
+
+                    # V12.3 类型限制模式：同一条中每种素材类型最多出现一次
+                    if remain and cfg.get("type_limit", False):
+                        used_types = {m["type"] for m in combo}
+                        remain = [m for m in remain if m["type"] not in used_types]
+
+                    if not remain:
+                        break
+
+                    pick = weighted_pick(remain)
+
+                    if not pick:
+                        break
+
+                    combo.append(pick)
+
+                # =================================================
+                # promo 倾向
+                # 注意 len(combo) >= 2：只有 1 段时 combo[-1] 就是首段，
+                # 不能被 promo 顶掉（V12.7 修复）
+                # =================================================
+
+                if len(combo) >= 2 and random.random() < 0.5:
+
+                    promos = [
+
+                        m for m in mats
+
+                        if m["type"] == "promo"
+                        and m not in combo
+                    ]
+
+                    if promos:
+
+                        combo[-1] = weighted_pick(promos)
+
+        # =================================================
+        # 核心段数完整性校验
+        # =================================================
+        # 空组合一律丢弃
+        if len(combo) < 1:
+            stats["invalid"] += 1
+            fail_streak += 1
+            continue
+
+        # V13.2：勾了「仅限开头素材在开头」，首段必须是「开头」类型（兜底校验）
+        if (
+            cfg.get("opener_only", False)
+            and cfg.get("mode") in ("seg", "time")
+            and combo[0].get("type") != "opener"
+        ):
+            stats["opener"] += 1
+            fail_streak += 1
+            continue
+
+        # 段数模式：必须凑满目标段数，否则丢弃，防止生成劣质短视频
+        # （公式模式长度已在上方按公式校验；时长模式以总时长为准，不限段数）
+        if cfg["mode"] == "seg":
+            target_segs = cfg.get("seg", 3)
+            if len(combo) < target_segs:
+                stats["invalid"] += 1
+                fail_streak += 1
+                continue
+
+        # =================================================
+        # 禁止连续重复
+        # =================================================
+
+        bad = False
+
+        for i in range(1, len(combo)):
+
+            if combo[i]["path"] == combo[i - 1]["path"]:
+
+                bad = True
+                break
+
+        if bad:
+
+            stats["duplicate"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 组合 hash
+        # =================================================
+
+        ids = tuple(sorted(
+            m["hash"]
+            for m in combo
+        ))
+
+        # =================================================
+        # 本轮重复
+        # =================================================
+
+        if ids in used:
+
+            stats["duplicate"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 历史重复
+        # =================================================
+
+        if ids in history:
+
+            stats["history"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 历史相似度限制（建设期/中期启用，按阶段动态）
+        # 与最近 hist_window 条历史比对，抑制"昨天那条似曾相识"
+        # =================================================
+
+        if recent_history and any(
+            similarity(ids, h) > sim_limit
+            for h in recent_history
+        ):
+
+            stats["hist_similar"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 组合级相似度限制（本批次，阈值按阶段动态）
+        # =================================================
+
+        if any(
+
+            similarity(ids, c["ids"]) > sim_limit
+
+            for c in combos
+        ):
+
+            stats["similar"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 单素材使用次数上限（本批次）
+        # =================================================
+
+        over = False
+
+        for m in combo:
+
+            if use_count.get(m["hash"], 0) >= max_use:
+
+                over = True
+                break
+
+        if over:
+
+            stats["overuse"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 单素材曝光率限制（本批次 + 历史综合）
+        # 本批次槽位 = 已生成视频的总段数 + 本次 combo 长度
+        # =================================================
+
+        current_slots = sum(len(c["list"]) for c in combos) + len(combo)
+
+        total_slots = history_total_slots + current_slots
+
+        exposure_bad = False
+
+        for m in combo:
+
+            rate = material_exposure_rate(
+                m["hash"],
+                use_count,
+                history_use_count,
+                total_slots
+            )
+
+            if rate > MATERIAL_EXPOSURE_LIMIT:
+
+                exposure_bad = True
+                break
+
+        if exposure_bad:
+
+            stats["exposure"] += 1
+
+            fail_streak += 1
+
+            continue
+
+        # =================================================
+        # 记录使用次数
+        # =================================================
+
+        for m in combo:
+
+            use_count[m["hash"]] = (
+
+                use_count.get(m["hash"], 0) + 1
+            )
+
+        # =================================================
+        # 保存组合
+        # =================================================
+
+        combos.append({
+
+            "list": combo,
+
+            "ids": ids
+        })
+
+        used.add(ids)
+
+        # =================================================
+        # 成功生成后重置失败计数
+        # =================================================
+
+        fail_streak = 0
+
+    return combos, stats
+
+# =========================================================
+# 拼接
+# =========================================================
+
+def process_video(paths, out, mode, res, fps,
+                  enable_speed=False,
+                  enable_crop=False,
+                  enable_bgm=False,
+                  stop_event=None):
+
+    # 创建临时文件列表
+    txt = os.path.join(TEMP_DIR, f"tmp_{uuid.uuid4().hex}.txt")
+    with open(txt, "w", encoding="utf-8") as f:
+        for p in paths:
+            # 处理路径中的特殊字符
+            safe = p.replace("\\", "/").replace("'", r"'\''")
+            f.write(f"file '{safe}'\n")
+
+    encoder = GPU_MODE  # 启动时已检测，直接复用，避免每条视频重复枚举
+    w, h = res.split("x")
+    W, H = int(w), int(h)
+
+    # =========================
+    # FAST（不转码拼接）
+    # 开启任意去重功能时强制转为 safe 模式
+    # =========================
+    if mode == "fast" and not (enable_speed or enable_crop or enable_bgm):
+        cmd = [
+            resource_path("ffmpeg.exe"),
+            "-y", "-f", "concat", "-safe", "0",
+            "-i", txt, "-c", "copy", out
+        ]
+
+    # =========================
+    # SAFE / SMART（深度合成）
+    # =========================
+    else:
+        inputs = []
+        filter_parts = []
+        concat_inputs = ""
+
+        for i, p in enumerate(paths):
+            inputs += ["-i", p]
+
+            # --------------------------------------------------
+            # 随机变速（每片段独立）
+            # 候选倍率：轻微，人耳几乎无感
+            # --------------------------------------------------
+            if enable_speed:
+                speed = random.choice([0.97, 0.98, 1.0, 1.02, 1.03, 1.05])
+                pts   = round(1.0 / speed, 6)
+                # setpts 控制视频速度，atempo 控制音频速度（范围 0.5~2.0）
+                v_speed = f"setpts={pts}*PTS,"
+                a_speed = f"atempo={speed},"
+            else:
+                v_speed = ""
+                a_speed = ""
+
+            # --------------------------------------------------
+            # 随机裁切+偏移（每片段独立）
+            # 先缩放到目标尺寸 * 放大系数，再随机偏移裁回目标尺寸
+            # --------------------------------------------------
+            if enable_crop:
+                scale_factor = round(random.uniform(1.03, 1.08), 3)
+                sw = int(W * scale_factor)
+                sh = int(H * scale_factor)
+                # H.264 要求宽高均为偶数，向上对齐
+                sw = sw + (sw % 2)
+                sh = sh + (sh % 2)
+                # 随机偏移量：放大后多出来的像素范围内随机
+                max_dx = sw - W
+                max_dy = sh - H
+                dx = random.randint(0, max_dx)
+                dy = random.randint(0, max_dy)
+                # 确保裁切区域为偶数（H.264 要求）
+                dx = dx - (dx % 2)
+                dy = dy - (dy % 2)
+                crop_filter = (
+                    f"scale={sw}:{sh}:force_original_aspect_ratio=disable,"
+                    f"crop={W}:{H}:{dx}:{dy},"
+                )
+            else:
+                crop_filter = (
+                    f"scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
+                )
+
+            # 视频滤镜组合
+            v_filter = (
+                f"[{i}:v]{v_speed}{crop_filter}"
+                f"setsar=1,fps=fps={fps}:round=near,format=yuv420p[v{i}]"
+            )
+            filter_parts.append(v_filter)
+
+            # 音频滤镜
+            if has_audio(p):
+                a_filter = (
+                    f"[{i}:a]{a_speed}"
+                    f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo[a{i}]"
+                )
+            else:
+                dur = get_duration(p)
+                if enable_speed and speed != 1.0:
+                    dur = round(dur / speed, 6)
+                a_filter = (
+                    f"anullsrc=channel_layout=stereo:sample_rate=44100,"
+                    f"atrim=duration={dur:.6f}[a{i}]"
+                )
+            filter_parts.append(a_filter)
+
+            concat_inputs += f"[v{i}][a{i}]"
+
+        # concat 所有片段
+        filter_complex = (
+            ";".join(filter_parts)
+            + f";{concat_inputs}concat=n={len(paths)}:v=1:a=1[outv][outam]"
+        )
+
+        # --------------------------------------------------
+        # BGM 混入（整条视频统一，音量极低仅干扰音频指纹）
+        # 使用 ffmpeg 内置噪声源，无需额外音频文件
+        # 可选类型：白噪音 / 粉噪音 / 褐噪音
+        # --------------------------------------------------
+        if enable_bgm:
+            bgm_type  = random.choice(["white", "pink", "brown"])
+            bgm_vol   = round(random.uniform(0.008, 0.018), 4)  # 0.8%~1.8% 音量
+            # anoisesrc 生成无限长噪声，amix 混合后 duration=first 跟随主音频长度
+            filter_complex += (
+                f";anoisesrc=color={bgm_type}:sample_rate=44100:amplitude=1[bgm]"
+                f";[outam][bgm]amix=inputs=2:duration=first:weights=1 {bgm_vol}[outa]"
+            )
+            audio_out = "[outa]"
+        else:
+            # 无 BGM 时直接重命名输出标签
+            filter_complex += ";[outam]acopy[outa]"
+            audio_out = "[outa]"
+
+        cmd = [
+            resource_path("ffmpeg.exe"),
+            "-y",
+            *inputs,
+            "-filter_complex", filter_complex,
+            "-map", "[outv]",
+            "-map", audio_out,
+        ]
+
+        # GPU 加速编码器选择
+        if encoder == "nvenc":
+            cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-b:v", "6M"]
+        elif encoder == "qsv":
+            cmd += ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", "6M"]
+        elif encoder == "amf":
+            cmd += ["-c:v", "h264_amf", "-quality", "balanced", "-b:v", "6M"]
+        else:
+            cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23"]
+
+        cmd += [
+            "-pix_fmt", "yuv420p", "-r", str(int(float(fps))),
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            "-movflags", "+faststart", out
+        ]
+
+    # 执行 FFmpeg 命令，GPU 编码失败时自动降级 CPU 重试
+    def _build_cpu_cmd():
+        """构造 CPU 版本的命令（替换编码器部分）"""
+        if mode == "fast":
+            return cmd  # fast 模式不涉及编码器
+        # 找到 -c:v 的位置，替换编码器参数
+        cpu_cmd = list(cmd)
+        try:
+            idx = cpu_cmd.index("-c:v")
+            # 移除原编码器及其参数（到下一个 -开头参数为止）
+            end = idx + 2
+            while end < len(cpu_cmd) and not cpu_cmd[end].startswith("-"):
+                end += 1
+            # 替换为 CPU 编码器
+            cpu_cmd[idx:end] = ["-c:v", "libx264", "-preset", "fast", "-crf", "23"]
+        except ValueError:
+            pass
+        return cpu_cmd
+
+    def _run_ffmpeg(run_cmd):
+        """执行 ffmpeg，进程对象暴露到模块级供停止按钮 kill"""
+        global _current_ffmpeg_proc
+        proc = subprocess.Popen(
+            run_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=_NO_WINDOW
+        )
+        _current_ffmpeg_proc = proc
+        try:
+            _, stderr_bytes = proc.communicate(timeout=3600)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise Exception("FFmpeg 超时被终止")
+        finally:
+            _current_ffmpeg_proc = None
+        return proc.returncode, stderr_bytes.decode(errors="ignore")
+
+    try:
+        returncode, stderr_text = _run_ffmpeg(cmd)
+
+        # GPU 编码失败时自动降级 CPU 重试
+        # 用户主动停止时不触发降级
+        if (returncode != 0
+                and encoder != "cpu"
+                and not (stop_event and stop_event.is_set())):
+            gpu_errors = [
+                "Function not implemented",
+                "Could not open encoder",
+                "nvcuda", "nvenc", "No CUDA",
+                "out of memory", "Driver does not support",
+                "nvenc API version", "minimum required Nvidia driver",
+            ]
+            is_gpu_error = any(
+                e.lower() in stderr_text.lower() for e in gpu_errors
+            )
+            if is_gpu_error:
+                log_info(f"[GPU] {encoder} 编码失败，自动降级 CPU 重试")
+                ui_log("编码器：CPU (libx264) — GPU 不可用已自动切换")
+                returncode, stderr_text = _run_ffmpeg(_build_cpu_cmd())
+
+        if returncode != 0:
+            stderr_lines = stderr_text.splitlines()
+            error_lines = [
+                l for l in stderr_lines
+                if l.strip() and "Unknown cover type" not in l
+            ]
+            err = "\n".join(error_lines[-30:]) if error_lines \
+                else "FFmpeg 任务执行异常"
+            raise Exception(err)
+
+    finally:
+        if os.path.exists(txt):
+            try:
+                os.remove(txt)
+            except Exception:
+                pass
+
+# =========================================================
+# 主流程
+# =========================================================
+
+def run(cfg, stop_event=None, precomputed=None):
+
+    try:
+
+        log_info("开始生成视频")
+
+        start_time = time.time()
+
+        ui_status("读取素材...")
+
+        # =================================================
+        # 预先加载历史数据（供 build_combos 计算曝光率）
+        # =================================================
+
+        history_data_raw = build_history_data_raw()
+
+        # 复用 start() 预扫描结果，避免重复扫描+probe
+        _prescan_files = cfg.pop("_prescan_files", None)
+        _prescan_probe = cfg.pop("_prescan_probe", None)
+
+        if _prescan_files is not None and _prescan_probe is not None:
+            files = _prescan_files
+            probe_results = _prescan_probe
+            ui_status("读取素材（复用预扫描）...")
+            ui_progress(20)
+            log_info(f"[RUN] 复用预扫描结果：{len(files)} 个文件")
+        else:
+            files = scan_files_with_cache(cfg.get("input_dirs", []))
+
+            # =================================================
+            # 并发 probe：进度实时回写进度条
+            # =================================================
+
+            def _on_scan_progress(done, total):
+                ui_status(f"读取素材 {done}/{total}...")
+                ui_progress(done / total * 20)   # 前 20% 给扫描
+
+            probe_results = scan_materials_parallel(
+                files,
+                on_progress=_on_scan_progress
+            )
+
+        mats = []
+
+        # 素材库中最新文件的 mtime，一次性计算，供 get_time_bonus 使用
+        newest_mtime = max(
+            (os.path.getmtime(f) for f in files if os.path.exists(f)),
+            default=0
+        )
+
+        for f, info in zip(files, probe_results):
+
+            if info is None:
+                continue
+
+            t = detect_type(f)
+
+            base_w    = get_weight(t)
+            name_bonus = get_name_bonus(f)
+            time_bonus = get_time_bonus(f, newest_mtime)
+            week_bonus = get_week_bonus(f)
+            final_w   = max(1, base_w + name_bonus + time_bonus + week_bonus)
+
+            mats.append({
+
+                "path": f,
+
+                "name": os.path.basename(f),
+
+                "dur": info["dur"],
+
+                "hash": file_hash(f),
+
+                "type": t,
+
+                "weight": final_w
+            })
+
+        # =================================================
+        # 智能格式
+        # =================================================
+
+        mode = cfg["format"]
+
+        # =================================================
+        # FAST 模式兼容性检测
+        # =================================================
+
+        if mode == "fast":
+
+            uniform = is_uniform(mats)
+
+            # =================================================
+            # FAST 强制严格一致
+            # =================================================
+
+            if not uniform:
+
+                log_info(
+                    "FAST 模式要求素材完全一致，已自动切换 SAFE"
+                )
+
+                ui_warning(
+
+                    "模式切换",
+
+                    "检测到素材编码参数不统一。\n\n"
+
+                    "FAST 模式仅适用于：\n"
+
+                    "• 相同分辨率\n"
+                    "• 相同编码\n"
+                    "• 相同帧率\n"
+                    "• 相同音频参数\n\n"
+
+                    "已自动切换为 SAFE 模式。"
+                )
+
+                mode = "safe"
+
+        if mode == "smart":
+            # 智能模式\uff1a检测素材帧率、分辨率、编码是否完全一致
+            # 一致 \u2192 fast\uff08直接拷贝不转码\uff0c最快\uff09
+            # 不一致 \u2192 safe\uff08自动转码统一帧率）
+            if is_uniform(mats):
+                mode = "fast"
+            else:
+                mode = "safe"
+
+        if precomputed:
+            # V13.3：界面「本次拼接预览」已经排好的组合，直接拿来用，
+            # 保证预览看到的行就是真正会生成的行
+            combos = precomputed.get("combos") or []
+            stats = precomputed.get("stats") or {
+                "duplicate": 0, "history": 0, "similar": 0, "hist_similar": 0,
+                "overuse": 0, "exposure": 0, "invalid": 0, "duration": 0, "opener": 0,
+            }
+            log_info(f"[RUN] 复用预览组合：{len(combos)} 条")
+            ui_log(f"按预览里排好的 {len(combos)} 条组合出片（不重新随机）")
+        else:
+            combos, stats = build_combos(
+                mats,
+                cfg,
+                cfg["max_use"],
+                history_data=history_data_raw
+            )
+
+        os.makedirs(
+            cfg["output"],
+            exist_ok=True
+        )
+
+        date = datetime.now().strftime("%m.%d")
+
+        # V12.7 智能命名：本批次已用过的文件名，用于重名补号
+        _smart_used_names = set()
+
+        total_count = len(combos)
+
+        total_duration = 0
+        total_segments = 0
+        failed_videos = []
+        loop_start_time = time.time()
+
+        for i, c in enumerate(combos):
+
+            if stop_event and stop_event.is_set():
+                log_info("用户中断生成")
+                ui_status("已停止")
+                ui_progress(0)
+                call_in_main(_reset_progress_detail)
+                if ui_item:
+                    ui_item("stop", i + 1, total_count)
+                break
+
+            # 预计剩余时间
+            elapsed = time.time() - loop_start_time
+            if i > 0:
+                avg_per = elapsed / i
+                remain_sec = int(avg_per * (total_count - i))
+                if remain_sec >= 60:
+                    remain_str = f"{remain_sec // 60}分{remain_sec % 60}秒"
+                else:
+                    remain_str = f"{remain_sec}秒"
+                ui_status(f"生成 {i+1}/{total_count}  ·  预计剩余 {remain_str}")
+                ui_progress_detail(i+1, total_count, remain_str)
+            else:
+                ui_status(f"生成 {i+1}/{total_count}")
+                ui_progress_detail(i+1, total_count)
+
+            ui_progress(
+                (i + 1) / total_count * 100
+            )
+
+            if ui_item:
+                ui_item("start", i + 1, total_count)
+
+            # =================================================
+            # 提取制作人（保留全部作者，剔除忽略名单）
+            # 同时按「作者 × 分类」统计本条贡献 → author_stats
+            # =================================================
+
+            authors = []
+            author_stats = {}
+
+            for m in c["list"]:
+
+                cn_type = _TYPE_CN.get(m["type"], m["type"])
+
+                for a in get_author(m["name"]):
+
+                    if a not in authors:
+                        authors.append(a)
+
+                    slot = author_stats.setdefault(a, {})
+                    slot[cn_type] = slot.get(cn_type, 0) + 1
+
+            # =================================================
+            # 成片署名：保留全部制作人；公用素材标注为公用
+            # =================================================
+
+            author = "+".join(authors) if authors else "公用"
+
+            # V12.3 命名模式：完整命名 vs 默认；V12.7 新增 smart（智能命名）
+            if cfg.get("naming_mode") == "smart":
+                out = os.path.join(
+                    cfg["output"],
+                    build_smart_out_name(
+                        cfg.get("project", ""),
+                        c["list"],
+                        author,
+                        date,
+                        cfg["output"],
+                        used_names=_smart_used_names,
+                        with_type=cfg.get("name_with_type", False),
+                    )
+                )
+            elif cfg.get("naming_mode") == "full":
+                out = os.path.join(
+                    cfg["output"],
+                    f"{cfg['project']}_{i+1:03d}.mp4"
+                )
+            else:
+                out = os.path.join(
+                    cfg["output"],
+                    f"{date}-{author}-{cfg['project']} ({i+1}).mp4"
+                )
+
+            # 写入日志区：显示本条用了哪些素材类型
+            _seg_types = " → ".join(
+                _TYPE_CN.get(m["type"], m["type"])
+                for m in c["list"]
+            )
+            ui_log(f"[{i+1}/{total_count}] 生成中  {_seg_types}")
+
+            try:
+                process_video(
+                    [m["path"] for m in c["list"]],
+                    out,
+                    mode,
+                    cfg["res"],
+                    cfg["fps"],
+                    enable_speed=cfg.get("enable_speed", False),
+                    enable_crop=cfg.get("enable_crop", False),
+                    enable_bgm=cfg.get("enable_bgm", False),
+                    stop_event=stop_event,
+                )
+            except Exception as video_err:
+                fail_msg = str(video_err)
+                log_error(
+                    f"[第{i+1}条] 生成失败：{fail_msg}"
+                )
+                # 删除可能生成的残缺文件
+                if os.path.exists(out):
+                    try:
+                        os.remove(out)
+                    except Exception:
+                        pass
+                # 跳过本条，继续生成下一条
+                failed_videos.append({
+                    "index": i + 1,
+                    "reason": fail_msg[:120]
+                })
+                ui_log(f"[{i+1}/{total_count}] ❌ 失败：{fail_msg[:50]}")
+                if ui_item:
+                    ui_item("fail", i + 1, total_count, fail_msg[:80])
+                continue
+
+            total_duration += sum(
+                m["dur"] for m in c["list"]
+            )
+            total_segments += len(c["list"])
+
+            _stitch_name = {"time": "时长模式", "seg": "段数模式", "formula": "公式化"}.get(
+                cfg.get("mode", ""), cfg.get("mode", ""))
+            _fmt_name = {"fast": "极速", "safe": "稳定", "smart": "智能"}.get(
+                cfg.get("format", ""), cfg.get("format", ""))
+            _seg_type_str = " → ".join(
+                _TYPE_CN.get(m["type"], m["type"]) for m in c["list"]
+            )
+            save_history(
+                c["ids"],
+                project   = cfg.get("project", ""),
+                stitch    = _stitch_name,
+                fmt       = _fmt_name,
+                segs      = len(c["list"]),
+                seg_types = _seg_type_str,
+                authors      = authors,
+                author_stats = author_stats,
+            )
+
+            # 成功日志：显示本条素材结构
+            _seg_types = " → ".join(
+                _TYPE_CN.get(m["type"], m["type"])
+                for m in c["list"]
+            )
+            ui_log(f"[{i+1}/{total_count}] ✅ {_seg_types}")
+            if ui_item:
+                ui_item("ok", i + 1, total_count, os.path.basename(out))
+        # =================================================
+        # 生成不足提示
+        # =================================================
+
+        actual_success = total_count - len(failed_videos)
+        if actual_success < cfg["count"]:
+
+            reason_lines = []
+            suggest_lines = []
+
+            if len(failed_videos) > 0:
+                reason_lines.append(
+                    f"• ffmpeg 渲染失败：{len(failed_videos)} 条"
+                )
+                suggest_lines.append("• 查看日志确认 ffmpeg 报错原因")
+
+            if stats["history"] > 0:
+                reason_lines.append(
+                    f"• 历史组合重复：{stats['history']} 次"
+                )
+                suggest_lines.append(f"• 清理历史记录文件：{history_file}")
+
+            if stats["similar"] > 0:
+                reason_lines.append(
+                    f"• 组合相似度过高：{stats['similar']} 次"
+                )
+                suggest_lines.append("• 增加素材种类，提升组合多样性")
+
+            if stats.get("hist_similar", 0) > 0:
+                reason_lines.append(
+                    f"• 与近期历史过于相似：{stats['hist_similar']} 次"
+                )
+                suggest_lines.append("• 补充新素材，或待素材量提升后阈值自动放宽")
+
+            if stats["overuse"] > 0:
+                reason_lines.append(
+                    f"• 素材复用次数超限：{stats['overuse']} 次"
+                )
+                suggest_lines.append("• 补充同类素材数量")
+
+            if stats["exposure"] > 0:
+                reason_lines.append(
+                    f"• 单素材曝光率过高：{stats['exposure']} 次"
+                )
+                suggest_lines.append("• 增加素材总量，分散使用频率")
+
+            if stats["invalid"] > 0:
+                reason_lines.append(
+                    f"• 素材不足/时长不满足：{stats['invalid']} 次"
+                )
+                suggest_lines.append("• 放宽最小/最大时长条件")
+
+            if stats.get("opener", 0) > 0:
+                reason_lines.append(
+                    f"• 勾了「只用开头素材打头」，但拿不到可用的「开头」素材：{stats['opener']} 次"
+                )
+                suggest_lines.append(
+                    "• 补充「开头」类型的素材，或把「仅限开头素材在开头」取消勾选"
+                )
+
+            # V12.6：时长模式下凑不进区间的次数（旧版没有这个统计，
+            # 40~50 秒的目标被无声地放过成超长片）
+            if stats.get("duration", 0) > 0:
+                reason_lines.append(
+                    f"• 时长凑不进 {cfg['min']}~{cfg['max']} 秒："
+                    f"{stats['duration']} 次"
+                )
+                _shortest = min((m["dur"] for m in mats), default=0)
+                if _shortest > cfg["max"]:
+                    suggest_lines.append(
+                        f"• 最短的素材 {_shortest:.1f} 秒，已经超过最大时长 "
+                        f"{cfg['max']} 秒：把最大时长调大，或者先把素材切短"
+                    )
+                else:
+                    suggest_lines.append(
+                        f"• 素材太短凑不满最小时长 {cfg['min']} 秒："
+                        "把最小时长调小，或者多加素材"
+                    )
+
+            if not reason_lines:
+                reason_lines.append("• 组合空间不足")
+                suggest_lines.append("• 增加素材数量或放宽时长限制")
+
+            # 去重建议
+            seen_s = set()
+            unique_suggests = []
+            for s in suggest_lines:
+                if s not in seen_s:
+                    seen_s.add(s)
+                    unique_suggests.append(s)
+
+            reasons_txt   = "\n".join(reason_lines)
+            suggests_txt  = "\n".join(unique_suggests)
+
+            ui_warning(
+                "生成不足",
+                f"""目标：{cfg['count']} 条
+实际成功：{actual_success} 条
+
+原因分析：
+{reasons_txt}
+
+建议：
+{suggests_txt}"""
+            )
+
+        # =================================================
+        # 统计信息
+        # =================================================
+
+        elapsed = int(
+            time.time() - start_time
+        )
+
+        mins = elapsed // 60
+        secs = elapsed % 60
+
+        avg_duration = 0
+        avg_segments = 0
+
+        actual_ok = total_count - len(failed_videos)
+
+        if actual_ok > 0:
+            avg_duration = int(total_duration / actual_ok)
+            avg_segments = round(total_segments / actual_ok, 1)
+
+        ui_status("完成")
+        ui_progress(100)
+        call_in_main(_reset_progress_detail)
+
+        log_info(
+            f"生成完成，成功输出 {actual_ok} 条，失败 {len(failed_videos)} 条"
+        )
+
+        # 构造失败明细文字
+        if failed_videos:
+            fail_detail = "\n失败明细：\n" + "\n".join(
+                f"  第{v['index']}条：{v['reason']}"
+                for v in failed_videos
+            )
+        else:
+            fail_detail = ""
+
+        ui_info(
+            "生成完成",
+            f"""目标数量：{cfg['count']}
+成功生成：{total_count - len(failed_videos)}
+跳过失败：{len(failed_videos)} 条{fail_detail}
+
+平均视频时长：{avg_duration} 秒
+平均拼接段数：{avg_segments} 段
+
+输出模式：{mode}
+
+总耗时：{mins}分{secs}秒"""
+        )
+
+    except Exception as e:
+
+        err = traceback.format_exc()
+
+        log_error(err)
+
+        ui_error(
+            "错误",
+            err
+        )
+
+        ui_status("发生错误")
+
+# =========================================================
+# UI
+# =========================================================
+
+cfg = _load_config()
+
+FORMULA_CUSTOM.extend(
+
+    cfg.get(
+        "custom_formula",
+        []
+    )
+)
