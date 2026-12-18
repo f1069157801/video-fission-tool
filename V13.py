@@ -37,10 +37,32 @@ def _report_startup_error(detail):
         pass
 
 
+def _clear_zone_identifiers(base_dir):
+    """去掉浏览器下载解压带上的「来自 Internet」标记（Mark of the Web）。
+
+    不清理时 .NET 会拒绝加载 pythonnet 的 Python.Runtime.dll，报
+    "Failed to resolve Python.Runtime.Loader.Initialize"，表现为启动即退出。
+    直接删除每个文件的 Zone.Identifier 备用数据流，失败忽略。
+    """
+    try:
+        import ctypes
+        fn = ctypes.windll.kernel32.DeleteFileW
+        fn.argtypes = [ctypes.c_wchar_p]
+        fn.restype = ctypes.c_int
+        for dp, _dn, files in os.walk(base_dir):
+            for name in files:
+                fn(os.path.join(dp, name) + ":Zone.Identifier")
+    except Exception:
+        pass
+
+
 def main():
     # 必须在 import webview 之前设置：
     # 部分机器/会话下 WebView2 的沙箱起不来，会导致窗口白屏（loaded 事件永不触发）
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--no-sandbox")
+
+    # 打包后清理解压目录的「来自 Internet」标记；源码运行清理项目目录无副作用
+    _clear_zone_identifiers(os.path.dirname(sys.executable) if getattr(sys, "frozen", False) or "__compiled__" in globals() else HERE)
 
     if "--copywriting-legacy" in sys.argv:
         import cw_window
