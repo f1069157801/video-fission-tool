@@ -2696,10 +2696,14 @@ def process_video(paths, out, mode, res, fps,
         cpu_cmd = list(cmd)
         try:
             idx = cpu_cmd.index("-c:v")
-            # 移除原编码器及其参数（到下一个 -开头参数为止）
-            end = idx + 2
-            while end < len(cpu_cmd) and not cpu_cmd[end].startswith("-"):
-                end += 1
+            # 编码器参数一直连到 -pix_fmt 之前（-preset / -tune / -b:v / -quality 等），要整段替换。
+            # 原来只换掉 -c:v 后一个词，nvenc 的 "-preset p4 -tune hq" 会留下来，libx264 不认 p4 直接报错。
+            try:
+                end = cpu_cmd.index("-pix_fmt", idx)
+            except ValueError:
+                end = idx + 2
+                while end < len(cpu_cmd) and not cpu_cmd[end].startswith("-"):
+                    end += 1
             # 替换为 CPU 编码器
             cpu_cmd[idx:end] = ["-c:v", "libx264", "-preset", "fast", "-crf", "23"]
         except ValueError:
