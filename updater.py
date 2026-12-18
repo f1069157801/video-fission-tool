@@ -22,7 +22,7 @@ import zipfile
 
 # ★ 发布前改成自己的 GitHub 仓库，格式 "用户名/仓库名"（例如 "yourname/video-fission"）
 #   也可以用环境变量 FISSION_UPDATE_REPO 临时覆盖（方便本地测试）
-GITHUB_REPO = ""
+GITHUB_REPO = "f1069157801/video-fission-tool"
 
 _API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
 _UA = "XuyangFissionUpdater/1.0"
