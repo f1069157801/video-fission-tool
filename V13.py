@@ -7,10 +7,34 @@
 
 import os
 import sys
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+
+
+def _report_startup_error(detail):
+    """启动阶段未捕获异常：写文件 + 弹窗。命令行模式被禁用时也能看到原因。"""
+    path = ""
+    try:
+        import time
+        base = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+                            "旭阳的裂变工具", "data")
+        os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, "startup_error.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n==== %s ====\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), detail))
+    except Exception:
+        path = ""
+    try:
+        import ctypes
+        msg = "程序启动失败：\n\n" + detail[-1200:]
+        if path:
+            msg += "\n\n详细信息已写入：\n" + path
+        ctypes.windll.user32.MessageBoxW(None, msg, "旭阳的裂变工具 - 启动失败", 0x10)
+    except Exception:
+        pass
 
 
 def main():
@@ -33,4 +57,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException:
+        _report_startup_error(traceback.format_exc())
+        raise

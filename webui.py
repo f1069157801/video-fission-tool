@@ -968,7 +968,10 @@ class Api:
 
 def run():
     global _window
+    import logger
+    logger.log_info("[启动] run() 开始")
     api = Api()
+    logger.log_info("[启动] Api 创建完成")
     _install_bridge()
     # 开源版：ffmpeg / ffprobe 不再随包分发，缺失时由前端显示下载遮罩
     # （见 Api.get_tools_status / download_tools），这里不再阻塞退出
@@ -982,11 +985,20 @@ def run():
     except Exception:
         pass
 
+    import pathlib
+    url = pathlib.Path(WEB_INDEX).as_uri()   # 中文/空格路径会转成 %XX，WebView2 更稳
+    logger.log_info("[启动] create_window url=" + url)
     _window = webview.create_window(
         f"{core.APP_NAME} {core.APP_VERSION}",
-        url="file:///" + WEB_INDEX.replace(os.sep, "/"),
+        url=url,
         js_api=api, width=1320, height=880, min_size=(1000, 660),
         text_select=True,
     )
     threading.Thread(target=_flush_loop, daemon=True).start()
-    webview.start(gui="edgechromium", debug=False)
+    logger.log_info("[启动] 即将 webview.start()")
+    try:
+        webview.start(gui="edgechromium", debug=False)
+        logger.log_info("[启动] webview.start() 正常返回")
+    except Exception:
+        logger.log_error("[启动] webview.start() 异常:\n" + traceback.format_exc())
+        raise
