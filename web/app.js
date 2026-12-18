@@ -1339,6 +1339,18 @@ function renderToolsProgress(st) {
     return;
   }
   if (st.phase === 'done') return;
+  if (st.phase === 'probing') {
+    errBox.classList.add('hidden');
+    box.classList.remove('hidden');
+    TOOLS_BUSY = true;
+    btn.disabled = true;
+    btn.textContent = '正在测速…';
+    $('tools-bar-fill').style.width = '0%';
+    $('tools-percent').textContent = '测速中';
+    $('tools-detail').textContent = st.message || '正在检测最快的下载线路…';
+    $('tools-title').textContent = '正在检测最快的下载线路';
+    return;
+  }
   errBox.classList.add('hidden');
   box.classList.remove('hidden');
   TOOLS_BUSY = true;
@@ -1349,10 +1361,11 @@ function renderToolsProgress(st) {
   $('tools-bar-fill').style.width = pct + '%';
   $('tools-percent').textContent = pct.toFixed(1) + '%';
   let detail = st.message || '';
+  const src = st.source ? st.source + ' · ' : '';
   if (st.phase === 'downloading' && st.total > 0) {
-    detail = `${fmtSize(st.downloaded)} / ${fmtSize(st.total)}` + (st.speed ? ` · ${fmtSpeed(st.speed)}` : '');
+    detail = src + `${fmtSize(st.downloaded)} / ${fmtSize(st.total)}` + (st.speed ? ` · ${fmtSpeed(st.speed)}` : '');
   } else if (st.phase === 'downloading' && st.downloaded > 0) {
-    detail = '已下载 ' + fmtSize(st.downloaded);
+    detail = src + '已下载 ' + fmtSize(st.downloaded);
   }
   $('tools-detail').textContent = detail;
   $('tools-title').textContent = st.phase === 'downloading' ? '正在下载视频处理组件' : '正在安装视频处理组件';

@@ -5,13 +5,20 @@
 显示下载进度，下载完解压到程序目录（与主程序 exe 同级），之后启动直接检测到，
 不再联网。
 
+下载前会先做一次快速测速（探针）：对「每个下载源 × 每条线路（直连 / 系统代理）」
+各拉一小段数据（约 1.5 MB、最多 2.5 秒），按实际速度从快到慢排序，自动选最快的；
+最快的失败时再按顺序换下一个。下载引擎优先用系统自带 curl.exe（Win10 1803+ 都有），
+没有 curl 时退回 Python urllib。
+
 下载源（都是主流第三方 Windows 静态构建，包内含 ffmpeg.exe 和 ffprobe.exe）：
-  1. gyan.dev 官方构建站  essentials 版（约 114 MB）
-  2. BtbN / GitHub Releases  GPL 版（约 150 MB，备用）
-可以用环境变量 FISSION_FFMPEG_URL 指定自建镜像（放在最前面优先尝试）。
+  1. BtbN / GitHub Releases   GPL 版（约 205 MB）
+  2. GyanD / GitHub Releases  essentials 版（约 119 MB）
+  3. gyan.dev 官方构建        essentials 版（约 119 MB）
+可以用环境变量 FISSION_FFMPEG_URL 或程序目录下 ffmpeg_source.txt 指定自建镜像。
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,24 +30,32 @@ import zipfile
 
 SOURCES = [
     {
-        "name": "gyan.dev 官方构建",
-        "label": "essentials 版（约 114 MB）",
-        "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+        "name": "BtbN / GitHub Releases",
+        "label": "GPL 版（约 205 MB）",
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
     },
     {
-        "name": "BtbN / GitHub Releases",
-        "label": "GPL 版（约 150 MB）",
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        "name": "GyanD / GitHub Releases",
+        "label": "essentials 版（约 119 MB）",
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+    },
+    {
+        "name": "gyan.dev 官方构建",
+        "label": "essentials 版（约 119 MB）",
+        "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
     },
 ]
 
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XuyangFissionToolsDownloader/1.0"
 _TARGET_FILES = ("ffmpeg.exe", "ffprobe.exe")
+_PROBE_SECONDS = 2.5
+_PROBE_BYTES = 1536 * 1024
 
 _STATE_LOCK = threading.Lock()
 _STATE = {
     "running": False,
-    "phase": "idle",       # idle / downloading / extracting / verifying / done / error
+    # idle / probing（测速选线） / downloading / extracting / verifying / done / error
+    "phase": "idle",
     "percent": 0.0,
     "downloaded": 0,
     "total": 0,
@@ -70,6 +85,158 @@ def _sources():
     out = [{"name": "自定义下载源", "label": "自建镜像", "url": u} for u in urls]
     out.extend(SOURCES)
     return out
+
+
+def _no_window():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _find_curl():
+    """系统自带 curl.exe（Win10 1803+ 随系统附带）；没有返回空串"""
+    p = shutil.which("curl")
+    if p:
+        return p
+    cand = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    return cand if os.path.exists(cand) else ""
+
+
+def _clean_env():
+    """去掉代理相关的环境变量（需要走代理时由命令行参数显式指定）"""
+    env = os.environ.copy()
+    for k in list(env):
+        if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy"):
+            env.pop(k, None)
+    return env
+
+
+def _http_proxies():
+    """当前机器配置的代理（环境变量 + Windows 系统代理），去重"""
+    out = []
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        v = (os.environ.get(k) or "").strip()
+        if v and v not in out:
+            out.append(v)
+    if os.name == "nt":
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            )
+            enable, _t = winreg.QueryValueEx(key, "ProxyEnable")
+            if enable:
+                server, _t = winreg.QueryValueEx(key, "ProxyServer")
+                server = str(server or "").strip()
+                if "=" in server:
+                    kv = dict(x.split("=", 1) for x in server.split(";") if "=" in x)
+                    server = kv.get("https") or kv.get("http") or ""
+                server = server.strip()
+                if server:
+                    if "://" not in server:
+                        server = "http://" + server
+                    if server not in out:
+                        out.append(server)
+        except Exception:
+            pass
+    return out
+
+
+def _candidates(sources=None):
+    """展开所有「源 × 线路」组合（直连永远在；机器配了代理才加代理线路）"""
+    srcs = sources if sources is not None else _sources()
+    modes = [("direct", "直连", "")]
+    for p in _http_proxies():
+        modes.append(("proxy", "代理", p))
+    out = []
+    for s in srcs:
+        for mode, mlabel, proxy in modes:
+            out.append({
+                "name": s["name"], "label": s.get("label", ""), "url": s["url"],
+                "mode": mode, "mode_label": mlabel, "proxy": proxy,
+                "speed": 0.0,
+            })
+    return out
+
+
+def _display(c):
+    return "%s（%s）" % (c["name"], c["mode_label"])
+
+
+def _curl_proxy_args(c):
+    if c["mode"] == "direct":
+        return ["--noproxy", "*"]
+    return ["-x", c["proxy"]]
+
+
+def _urllib_opener(c):
+    if c["mode"] == "direct":
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    p = c["proxy"]
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": p, "https": p}))
+
+
+def _kill_quiet(proc):
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
+def _probe_candidate(c, curl):
+    """快速测一个候选线路的下载速度（字节/秒）；失败返回 0"""
+    t0 = time.time()
+    got = 0
+    try:
+        if curl:
+            cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "4"]
+            cmd += _curl_proxy_args(c)
+            cmd += ["-A", _UA, c["url"]]
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=_clean_env(), creationflags=_no_window(),
+            )
+            timer = threading.Timer(_PROBE_SECONDS, _kill_quiet, args=(proc,))
+            timer.start()
+            try:
+                while got < _PROBE_BYTES:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+            finally:
+                timer.cancel()
+                _kill_quiet(proc)
+                try:
+                    proc.stdout.close()
+                    proc.stderr.close()
+                except Exception:
+                    pass
+            return got / max(0.001, time.time() - t0) if got > 0 else 0.0
+        opener = _urllib_opener(c)
+        req = urllib.request.Request(c["url"], headers={"User-Agent": _UA})
+        deadline = t0 + _PROBE_SECONDS
+        with opener.open(req, timeout=5) as resp:
+            while got < _PROBE_BYTES and time.time() < deadline:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+        return got / max(0.001, time.time() - t0) if got > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _rank_candidates(cands, curl, on_change=None):
+    """逐个测速，按速度从快到慢排序；没测通的排在最后（仍会作为兜底尝试）"""
+    total = len(cands)
+    for i, c in enumerate(cands):
+        _set(on_change, phase="probing",
+             message="正在测速（%d/%d）：%s …" % (i + 1, total, _display(c)))
+        c["speed"] = _probe_candidate(c, curl)
+    good = sorted([c for c in cands if c["speed"] > 0], key=lambda x: -x["speed"])
+    bad = [c for c in cands if c["speed"] <= 0]
+    return good + bad
 
 
 def get_state():
@@ -117,12 +284,14 @@ def verify_tools(directory=None):
         r = subprocess.run(
             [ff, "-version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=flags, timeout=20,
+            stdin=subprocess.DEVNULL,
         )
         if r.returncode != 0 or b"ffmpeg version" not in r.stdout.lower():
             return False, "ffmpeg.exe 无法正常运行"
         r2 = subprocess.run(
             [fp, "-version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=flags, timeout=20,
+            stdin=subprocess.DEVNULL,
         )
         if r2.returncode != 0 or b"ffprobe version" not in r2.stdout.lower():
             return False, "ffprobe.exe 无法正常运行"
@@ -137,9 +306,9 @@ def start_download(target_dir, on_change=None):
         if _STATE["running"]:
             return False
         _STATE.update({
-            "running": True, "phase": "downloading", "percent": 0.0,
+            "running": True, "phase": "probing", "percent": 0.0,
             "downloaded": 0, "total": 0, "speed": 0.0,
-            "source": "", "message": "准备下载…", "error": "",
+            "source": "", "message": "准备检测下载源…", "error": "",
         })
     t = threading.Thread(target=_worker, args=(target_dir, on_change), daemon=True)
     t.start()
@@ -185,6 +354,96 @@ def _extract_tools(zip_path, target_dir):
                         pass
 
 
+def _head_size(c, curl):
+    """用 HEAD 取压缩包总大小（拿不到返回 0，界面就只显示已下载多少）"""
+    try:
+        cmd = [curl, "-sS", "-I", "-L", "--max-time", "12", "-A", _UA]
+        cmd += _curl_proxy_args(c)
+        cmd.append(c["url"])
+        r = subprocess.run(cmd, capture_output=True, timeout=25,
+                           env=_clean_env(), creationflags=_no_window(),
+                           stdin=subprocess.DEVNULL)
+        txt = (r.stdout or b"").decode("latin-1", "replace")
+        sizes = [int(m.group(1)) for m in re.finditer(r"(?im)^content-length:\s*(\d+)\s*$", txt)]
+        return max(sizes) if sizes else 0
+    except Exception:
+        return 0
+
+
+def _download_with_curl(c, zip_path, curl, total, on_change, guard=False):
+    cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "20",
+           "-o", zip_path, "-A", _UA]
+    if guard:
+        # 还有备用线路时：连续 15 秒低于 150 KB/s 就中止，交给下一线路重试
+        # （GitHub 下载速度会抽风，探针选中时快、下载中途变慢的情况要能自愈）。
+        # 这里不加 --retry：否则中止后还会在同一个慢源上白等重试。
+        cmd += ["--speed-limit", "150000", "--speed-time", "15"]
+    else:
+        cmd += ["--retry", "2", "--retry-delay", "2"]
+    cmd += _curl_proxy_args(c)
+    cmd.append(c["url"])
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        env=_clean_env(), creationflags=_no_window(), stdin=subprocess.DEVNULL,
+    )
+    t0 = time.time()
+    last_emit = 0.0
+    while proc.poll() is None:
+        now = time.time()
+        if now - last_emit >= 0.2:
+            last_emit = now
+            try:
+                size = os.path.getsize(zip_path)
+            except OSError:
+                size = 0
+            _set(on_change, downloaded=size, total=total,
+                 speed=size / max(0.001, now - t0))
+        time.sleep(0.1)
+    err = ""
+    try:
+        err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+        proc.stderr.close()
+    except Exception:
+        pass
+    if proc.returncode != 0:
+        raise RuntimeError("curl 下载失败（退出码 %s）%s" % (
+            proc.returncode, ("：" + err[:140]) if err else ""))
+    try:
+        size = os.path.getsize(zip_path)
+    except OSError:
+        size = 0
+    _set(on_change, downloaded=size, total=total or size,
+         speed=size / max(0.001, time.time() - t0))
+    return size, (total or size)
+
+
+def _download_with_urllib(c, zip_path, on_change):
+    opener = _urllib_opener(c)
+    req = urllib.request.Request(c["url"], headers={"User-Agent": _UA})
+    dl = 0
+    total = 0
+    t0 = time.time()
+    last_emit = 0.0
+    with opener.open(req, timeout=30) as resp:
+        try:
+            total = int(resp.headers.get("Content-Length") or 0)
+        except Exception:
+            total = 0
+        with open(zip_path, "wb") as f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                dl += len(chunk)
+                now = time.time()
+                if now - last_emit >= 0.2:
+                    last_emit = now
+                    _set(on_change, downloaded=dl, total=total,
+                         speed=dl / max(0.001, now - t0))
+    return dl, total or dl
+
+
 def _worker(target_dir, on_change):
     try:
         os.makedirs(target_dir, exist_ok=True)
@@ -193,38 +452,31 @@ def _worker(target_dir, on_change):
              error="无法写入程序目录：%s" % e, message="下载失败")
         return
 
+    curl = _find_curl()
+    cands = _candidates()
+    if not cands:
+        _set(on_change, running=False, phase="error",
+             error="没有可用的下载源", message="下载失败")
+        return
+
+    _set(on_change, phase="probing", message="正在检测各下载源的下载速度…")
+    ranked = _rank_candidates(cands, curl, on_change)
+
     last_err = ""
-    for idx, src in enumerate(_sources()):
+    for idx, c in enumerate(ranked):
         tmp_dir = None
         try:
-            _set(on_change, phase="downloading", source=src["name"], downloaded=0,
-                 total=0, percent=0.0, speed=0.0, error="",
-                 message="正在从 %s 下载…" % src["name"])
-            req = urllib.request.Request(src["url"], headers={"User-Agent": _UA})
+            total = _head_size(c, curl) if curl else 0
+            _set(on_change, phase="downloading", source=_display(c), downloaded=0,
+                 total=total, percent=0.0, speed=0.0, error="",
+                 message="正在从 %s 下载…" % _display(c))
             tmp_dir = tempfile.mkdtemp(prefix="fftools_")
             zip_path = os.path.join(tmp_dir, "ffmpeg.zip")
-            total = 0
-            dl = 0
-            t0 = time.time()
-            last_emit = 0.0
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                try:
-                    total = int(resp.headers.get("Content-Length") or 0)
-                except Exception:
-                    total = 0
-                with open(zip_path, "wb") as f:
-                    while True:
-                        chunk = resp.read(256 * 1024)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        dl += len(chunk)
-                        now = time.time()
-                        if now - last_emit >= 0.2:
-                            last_emit = now
-                            _set(on_change, downloaded=dl, total=total,
-                                 speed=dl / max(0.001, now - t0),
-                                 message="正在从 %s 下载…" % src["name"])
+            if curl:
+                dl, total = _download_with_curl(c, zip_path, curl, total, on_change,
+                                                guard=(idx + 1 < len(ranked)))
+            else:
+                dl, total = _download_with_urllib(c, zip_path, on_change)
 
             if not zipfile.is_zipfile(zip_path):
                 raise RuntimeError("下载到的文件不是有效的 zip 压缩包")
@@ -247,16 +499,16 @@ def _worker(target_dir, on_change):
                 pass
             return
         except Exception as e:
-            last_err = "%s：%s" % (src["name"], e)
+            last_err = "%s：%s" % (_display(c), e)
             try:
                 if tmp_dir and os.path.isdir(tmp_dir):
                     shutil.rmtree(tmp_dir, ignore_errors=True)
             except Exception:
                 pass
             tmp_dir = None
-            if idx + 1 < len(_sources()):
+            if idx + 1 < len(ranked):
                 _set(on_change, phase="downloading", downloaded=0, total=0, percent=0.0,
-                     message="%s 不可用，正在切换备用源…" % src["name"])
+                     message="%s 下载失败，正在尝试下一个线路…" % _display(c))
             continue
 
     _set(on_change, running=False, phase="error", error=last_err or "全部下载源都失败了",

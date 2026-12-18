@@ -37,7 +37,7 @@
 1. 到本仓库的 **Releases** 页面下载最新 `xuyang-fission-tool-win64.zip`
 2. 解压到任意目录（例如 `D:\tools\旭阳的裂变工具`，**不要放在 `C:\Program Files` 等需要管理员权限的目录**）
 3. 双击 `旭阳的裂变工具.exe`
-4. 首次启动会提示下载 FFmpeg 组件（约 114 MB），点击下载等待完成即可
+4. 首次启动会提示下载 FFmpeg 组件（约 110~205 MB），点击下载后会先自动测速、选最快的下载源，等待完成即可
 
 > 首次启动也可以手动准备组件：下载 Windows 版 FFmpeg（如 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或 [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases)），把其中的 `ffmpeg.exe`、`ffprobe.exe` 放到 `旭阳的裂变工具.exe` 旁边，再点界面上的「重新检测」。
 
@@ -123,7 +123,7 @@ docs/               FFmpeg 合规说明、第三方组件声明
 ## 常见问题
 
 - **打不开 / 白屏**：确认系统已安装 Microsoft Edge WebView2 Runtime；程序启动时设置了 `--no-sandbox` 以兼容部分环境，若仍有问题请提 issue。
-- **下载组件很慢或失败**：程序会依次尝试 gyan.dev 和 BtbN/GitHub 两个源；也可以手动下载后把 `ffmpeg.exe`、`ffprobe.exe` 放到程序目录，再点「重新检测」。想用自己的镜像源，可以在程序目录放一个 `ffmpeg_source.txt`（一行一个 zip 直链），或设置环境变量 `FISSION_FFMPEG_URL`，程序会优先尝试。
+- **下载组件很慢或失败**：点击下载后程序会先给各个下载源、直连 / 代理线路逐一测速（每个约 2.5 秒，只看前 1.5 MB），自动选最快的那条线路下载，下载用系统自带的 curl.exe；最快的失败了自动按速度顺序换下一个。也可以手动下载后把 `ffmpeg.exe`、`ffprobe.exe` 放到程序目录，再点「重新检测」。想用自己的镜像源，可以在程序目录放一个 `ffmpeg_source.txt`（一行一个 zip 直链），或设置环境变量 `FISSION_FFMPEG_URL`，它们也会一起参与测速。
 - **检查更新失败**：国内访问 GitHub API 可能不稳定，稍后重试；检查更新不是启动必须功能，失败不影响使用。
 - **从浏览器下载解压后启动闪退**：压缩包从网上下载会带上「来自 Internet」标记（Mark of the Web），不解锁时 .NET 会拒绝加载组件导致启动即退出。程序每次启动会自动清掉解压目录里这些标记，无需手动右键「解除锁定」；若仍异常，查看 `%LOCALAPPDATA%\旭阳的裂变工具\data\startup_error.log` 里的报错堆栈。
 - **更新后快捷方式失效**：exe 文件名固定为 `旭阳的裂变工具.exe`（不带版本号），正常不会失效；若手动移动了目录请重新建快捷方式。
