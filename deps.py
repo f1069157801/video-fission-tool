@@ -10,29 +10,47 @@
 最快的失败时再按顺序换下一个。下载引擎优先用系统自带 curl.exe（Win10 1803+ 都有），
 没有 curl 时退回 Python urllib。
 
-下载源（都是主流第三方 Windows 静态构建，包内含 ffmpeg.exe 和 ffprobe.exe）：
-  1. BtbN / GitHub Releases   GPL 版（约 205 MB）
-  2. GyanD / GitHub Releases  essentials 版（约 119 MB）
-  3. gyan.dev 官方构建        essentials 版（约 119 MB）
+下载源：
+  1. 国内镜像（清华 PyPI + npmmirror，实测几十 MB/s）：
+       ffmpeg.exe  ← 清华 PyPI 的 imageio-ffmpeg wheel（9.0.2，gyan.dev essentials 构建）
+       ffprobe.exe ← npmmirror 的 @ffprobe-installer/win32-x64 tgz（5.1.0）
+     两个文件都按写死的 sha256 校验
+  2. BtbN / GitHub Releases   GPL 版（约 205 MB，单 zip 含两个 exe）
+  3. GyanD / GitHub Releases  essentials 版（约 119 MB，单 zip 含两个 exe）
+  4. gyan.dev 官方构建        essentials 版（约 119 MB，单 zip 含两个 exe）
 
 其中 GitHub 上的两个源会自动多出一组「gh-proxy 镜像」线路（镜像地址 = gh-proxy.com/ + 原始地址），
 测速探针会把它和源站、直连/代理一起比，哪个快走哪个；镜像挂了/慢了自动落回源站。
 
-可以用环境变量 FISSION_FFMPEG_URL 或程序目录下 ffmpeg_source.txt 指定自建镜像。
+可以用环境变量 FISSION_FFMPEG_URL 或程序目录下 ffmpeg_source.txt 指定自建镜像（单个 zip，含两个 exe）。
 """
 
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import urllib.request
 import zipfile
 
+# 国内镜像：两个文件分开下（sha256 写死，下载后校验）
+DOMESTIC_SOURCE = {
+    "kind": "pair",
+    "name": "国内镜像（清华 + npmmirror）",
+    "label": "ffmpeg 9.0.2 + ffprobe 5.1.0（约 68 MB）",
+    "url": "https://pypi.tuna.tsinghua.edu.cn/packages/d9/07/73b19acba7237928a8199c5526d9370b842bf51db457c4cbe835d7d2b9cd/imageio_ffmpeg-0.8.2-py3-none-win_amd64.whl",
+    "url2": "https://registry.npmmirror.com/@ffprobe-installer/win32-x64/-/win32-x64-5.1.0.tgz",
+    "sha256": "c5d528e1daa9c17c71d7a600c31e1a0983ca739a20dd014159b2b7431b0b1ea7",
+    "sha256_2": "97992b5e3b651c7df625831fd369eecc5ec0e9532ac98921138b1c4fbc8de96e",
+}
+
 SOURCES = [
+    DOMESTIC_SOURCE,
     {
         "name": "BtbN / GitHub Releases",
         "label": "GPL 版（约 205 MB）",
@@ -74,6 +92,15 @@ _STATE = {
     "message": "",
     "error": "",
 }
+
+
+def _log(msg):
+    """写进程序日志（方便下载慢/失败时排查；logger 不可用就静默跳过）"""
+    try:
+        import logger
+        logger.log_info(msg)
+    except Exception:
+        pass
 
 
 def _sources():
@@ -171,12 +198,18 @@ def _candidates(sources=None):
     for s in srcs:
         for route_label, url in _routes(s["url"]):
             for mode, mlabel, proxy in modes:
-                out.append({
+                c = {
                     "name": s["name"], "label": s.get("label", ""), "url": url,
                     "route_label": route_label,
                     "mode": mode, "mode_label": mlabel, "proxy": proxy,
                     "speed": 0.0,
-                })
+                }
+                if s.get("kind") == "pair":
+                    c["kind"] = "pair"
+                    c["url2"] = s["url2"]
+                    c["sha256"] = s["sha256"]
+                    c["sha256_2"] = s["sha256_2"]
+                out.append(c)
     return out
 
 
@@ -257,8 +290,14 @@ def _rank_candidates(cands, curl, on_change=None):
         _set(on_change, phase="probing",
              message="正在测速（%d/%d）：%s …" % (i + 1, total, _display(c)))
         c["speed"] = _probe_candidate(c, curl)
+        _log("[下载] 测速 %s → %s" % (
+            _display(c),
+            ("%.1f KB/s" % (c["speed"] / 1024.0)) if c["speed"] > 0 else "没测通"))
     good = sorted([c for c in cands if c["speed"] > 0], key=lambda x: -x["speed"])
     bad = [c for c in cands if c["speed"] <= 0]
+    _log("[下载] 测速排序：" + " > ".join(
+        "%s(%s)" % (_display(c), ("%.0fKB/s" % (c["speed"] / 1024.0)) if c["speed"] > 0 else "0")
+        for c in good + bad))
     return good + bad
 
 
@@ -338,6 +377,14 @@ def start_download(target_dir, on_change=None):
     return True
 
 
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
 def _extract_tools(zip_path, target_dir):
     """从 zip 里挑出 bin/ffmpeg.exe 与 bin/ffprobe.exe，解压到 target_dir"""
     with zipfile.ZipFile(zip_path) as z:
@@ -375,6 +422,56 @@ def _extract_tools(zip_path, target_dir):
                         os.remove(tmp)
                     except Exception:
                         pass
+
+
+def _extract_pair(wheel_path, tgz_path, target_dir):
+    """国内镜像解包：wheel（zip）里取 ffmpeg.exe，tgz 里取 ffprobe.exe"""
+    parts = []
+    try:
+        with zipfile.ZipFile(wheel_path) as z:
+            names = [n for n in z.namelist() if not n.endswith("/")]
+            cands = [
+                n for n in names
+                if n.replace("\\", "/").lower().startswith("imageio_ffmpeg/binaries/")
+                and os.path.basename(n).lower().startswith("ffmpeg")
+                and n.lower().endswith(".exe")
+            ]
+            if not cands:
+                cands = [
+                    n for n in names
+                    if os.path.basename(n).lower().startswith("ffmpeg") and n.lower().endswith(".exe")
+                ]
+            if not cands:
+                raise RuntimeError("wheel 里没有 ffmpeg.exe")
+            cands.sort(key=len)
+            tmp = os.path.join(target_dir, "ffmpeg.exe.part")
+            with z.open(cands[0]) as src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            parts.append((tmp, os.path.join(target_dir, "ffmpeg.exe")))
+
+        with tarfile.open(tgz_path, "r:gz") as t:
+            fp = [m for m in t.getmembers() if m.isfile()
+                  and os.path.basename(m.name.replace("\\", "/")).lower() == "ffprobe.exe"]
+            if not fp:
+                raise RuntimeError("ffprobe 压缩包里没有 ffprobe.exe")
+            fp.sort(key=lambda m: len(m.name))
+            src = t.extractfile(fp[0])
+            if src is None:
+                raise RuntimeError("ffprobe 压缩包无法读取")
+            tmp = os.path.join(target_dir, "ffprobe.exe.part")
+            with src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            parts.append((tmp, os.path.join(target_dir, "ffprobe.exe")))
+
+        for tmp, final in parts:
+            os.replace(tmp, final)
+    finally:
+        for tmp, _ in parts:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
 
 
 def _head_size(c, curl):
@@ -467,6 +564,14 @@ def _download_with_urllib(c, zip_path, on_change):
     return dl, total or dl
 
 
+def _download_one_file(part_c, path, curl, on_change, guard):
+    """下单个文件（curl 或 urllib 兜底），返回 (已下载字节, 总字节)"""
+    total = _head_size(part_c, curl) if curl else 0
+    if curl:
+        return _download_with_curl(part_c, path, curl, total, on_change, guard=guard)
+    return _download_with_urllib(part_c, path, on_change)
+
+
 def _worker(target_dir, on_change):
     try:
         os.makedirs(target_dir, exist_ok=True)
@@ -489,30 +594,54 @@ def _worker(target_dir, on_change):
     for idx, c in enumerate(ranked):
         tmp_dir = None
         try:
-            total = _head_size(c, curl) if curl else 0
-            _set(on_change, phase="downloading", source=_display(c), downloaded=0,
-                 total=total, percent=0.0, speed=0.0, error="",
-                 message="正在从 %s 下载…" % _display(c))
             tmp_dir = tempfile.mkdtemp(prefix="fftools_")
-            zip_path = os.path.join(tmp_dir, "ffmpeg.zip")
-            if curl:
-                dl, total = _download_with_curl(c, zip_path, curl, total, on_change,
-                                                guard=(idx + 1 < len(ranked)))
+            guard = (idx + 1 < len(ranked))
+
+            if c.get("kind") == "pair":
+                # 国内镜像：ffmpeg（wheel）和 ffprobe（tgz）分两个文件下，逐个校验 sha256
+                parts = [
+                    ("ffmpeg 组件", c["url"], os.path.join(tmp_dir, "ffmpeg.whl"), c.get("sha256") or ""),
+                    ("ffprobe 组件", c["url2"], os.path.join(tmp_dir, "ffprobe.tgz"), c.get("sha256_2") or ""),
+                ]
+                _log("[下载] 开始：%s" % _display(c))
+                dl, total = 0, 0
+                for pi, (label, url, path, want_sha) in enumerate(parts):
+                    _set(on_change, phase="downloading",
+                         source="%s · %s（%d/%d）" % (_display(c), label, pi + 1, len(parts)),
+                         downloaded=0, total=0, percent=0.0, speed=0.0, error="",
+                         message="正在从 %s 下载%s…" % (_display(c), label))
+                    part_c = dict(c, url=url)
+                    d, t = _download_one_file(part_c, path, curl, on_change, guard)
+                    if want_sha:
+                        got_sha = _sha256_file(path)
+                        if got_sha != want_sha:
+                            raise RuntimeError("%s 校验失败（sha256 不一致）" % label)
+                    dl += d
+                    total += (t or d)
+                _set(on_change, phase="extracting", downloaded=dl, total=total or dl,
+                     message="下载完成，正在解压 ffmpeg.exe / ffprobe.exe…")
+                _extract_pair(parts[0][2], parts[1][2], target_dir)
             else:
-                dl, total = _download_with_urllib(c, zip_path, on_change)
+                _log("[下载] 开始：%s" % _display(c))
+                _set(on_change, phase="downloading", source=_display(c), downloaded=0,
+                     total=0, percent=0.0, speed=0.0, error="",
+                     message="正在从 %s 下载…" % _display(c))
+                zip_path = os.path.join(tmp_dir, "ffmpeg.zip")
+                dl, total = _download_one_file(c, zip_path, curl, on_change, guard)
 
-            if not zipfile.is_zipfile(zip_path):
-                raise RuntimeError("下载到的文件不是有效的 zip 压缩包")
+                if not zipfile.is_zipfile(zip_path):
+                    raise RuntimeError("下载到的文件不是有效的 zip 压缩包")
 
-            _set(on_change, phase="extracting", downloaded=dl, total=total or dl,
-                 message="下载完成，正在解压 ffmpeg.exe / ffprobe.exe…")
-            _extract_tools(zip_path, target_dir)
+                _set(on_change, phase="extracting", downloaded=dl, total=total or dl,
+                     message="下载完成，正在解压 ffmpeg.exe / ffprobe.exe…")
+                _extract_tools(zip_path, target_dir)
 
             _set(on_change, phase="verifying", message="正在验证组件能否运行…")
             ok, why = verify_tools(target_dir)
             if not ok:
                 raise RuntimeError(why)
 
+            _log("[下载] 成功：%s（%.1f MB）" % (_display(c), (dl or 0) / 1048576.0))
             _set(on_change, running=False, phase="done", percent=100.0,
                  downloaded=dl, total=total or dl, message="组件已就绪")
             try:
@@ -523,6 +652,7 @@ def _worker(target_dir, on_change):
             return
         except Exception as e:
             last_err = "%s：%s" % (_display(c), e)
+            _log("[下载] 失败：%s：%s" % (_display(c), e))
             try:
                 if tmp_dir and os.path.isdir(tmp_dir):
                     shutil.rmtree(tmp_dir, ignore_errors=True)

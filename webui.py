@@ -35,6 +35,11 @@ _stop_event = threading.Event()
 _cw_proc = None          # AI 文案中心子进程
 
 CHANGELOG = [
+    ("V14.0.2", "2026-12-19", [
+        "FFmpeg 组件下载新增国内镜像（优先）：ffmpeg 取自清华 PyPI 的 imageio-ffmpeg（9.0.2），ffprobe 取自 npmmirror 的 @ffprobe-installer（5.1.0），两个文件下载后按写死的 sha256 校验；原来的 BtbN / GyanD / gyan.dev 源（含 gh-proxy 镜像线路）保留做后备，照样一起测速",
+        "下载测速结果、每次尝试成败都写进程序日志，下载慢/失败时能看出是哪条线路慢了",
+        "修复有显卡的机器偶尔会被钉在 CPU 编码的问题：编码器缓存为 cpu 时只要 ffmpeg 在就重新扫描，检测异常不再写死 cpu 缓存；GPU 编码失败降级时把报错原文记进日志",
+    ]),
     ("V14.0.1", "2026-12-19", [
         "FFmpeg / ffprobe 下载新增 gh-proxy 镜像线路：GitHub 上的两个源会自动多出一条「镜像地址 = gh-proxy.com/ + 原始地址」，和源站、直连 / 代理一起参与测速，哪个快走哪个",
         "「检查更新」下载更新包同样先测镜像和源站的速度，再走最快的那条；下载失败或中途低于 150 KB/s 自动换下一条线路",

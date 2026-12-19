@@ -137,7 +137,7 @@ PAD_XL = 20   # 卡片内边距
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.0.1"
+APP_VERSION = "V14.0.2"
 
 AUTHOR = "旭阳"
 
@@ -396,8 +396,9 @@ def refresh_tools_status():
         data = _load_config()
         data.pop("gpu_encoder", None)
         _save_config(data, quiet=True)
-    except Exception:
-        pass
+    except Exception as e:
+        # 清缓存失败也要继续重新检测，不能因为写配置出错就一直用旧的 cpu
+        log_info(f"[GPU] 清除编码器缓存失败（继续重新检测）：{e}")
     GPU_MODE = detect_gpu_encoder()
     try:
         cfg.update(_load_config())
@@ -431,12 +432,18 @@ def detect_gpu_encoder():
     """
     检查 ffmpeg 编码器，结果缓存到 config.json，后续启动跳过阻塞调用。
     实际可用性在第一次编码时验证，失败时自动回退 CPU。
+
+    缓存规则：
+    - 缓存是 nvenc / qsv / amf：直接信任（第一次编码失败时自动降级 CPU）
+    - 缓存是 cpu 或没有缓存：只要 ffmpeg.exe 在就重新扫一遍（几十毫秒）。
+      因为 "cpu" 只可能是「当时 ffmpeg 还没装」或「上次扫描临时出异常」留下的，
+      不能让它把一台有显卡的机器永久钉在 CPU 上。
     """
     try:
-        # 优先从缓存读取
+        # 优先从缓存读取（只认 GPU 编码器，不认 cpu）
         cfg = _load_config()
         cached = cfg.get("gpu_encoder")
-        if cached is not None and cached in ("nvenc", "qsv", "amf", "cpu"):
+        if cached in ("nvenc", "qsv", "amf"):
             log_info(f"[GPU] 从缓存读取：{cached}")
             return cached
 
@@ -470,12 +477,14 @@ def detect_gpu_encoder():
             _save_gpu_cache("amf")
             return "amf"
 
-    except Exception as e:
-        log_info(f"[GPU] 检测异常：{e}")
+        log_info("[GPU] 无 GPU 编码器，使用 CPU")
+        _save_gpu_cache("cpu")
+        return "cpu"
 
-    log_info("[GPU] 无 GPU 编码器，使用 CPU")
-    _save_gpu_cache("cpu")
-    return "cpu"
+    except Exception as e:
+        # 扫描临时出异常（被杀软拦、文件占用等）：本次先用 CPU，但不写缓存，下次启动还会重试
+        log_info(f"[GPU] 检测异常（不写缓存，下次启动重试）：{e}")
+        return "cpu"
 
 
 def _save_gpu_cache(mode):
@@ -2750,6 +2759,9 @@ def process_video(paths, out, mode, res, fps,
             )
             if is_gpu_error:
                 log_info(f"[GPU] {encoder} 编码失败，自动降级 CPU 重试")
+                _gpu_err_tail = " | ".join(
+                    l.strip() for l in stderr_text.splitlines() if l.strip())[-400:]
+                log_info(f"[GPU] GPU 编码报错：{_gpu_err_tail}")
                 ui_log("编码器：CPU (libx264) — GPU 不可用已自动切换")
                 returncode, stderr_text = _run_ffmpeg(_build_cpu_cmd())
 
