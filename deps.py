@@ -47,6 +47,8 @@ DOMESTIC_SOURCE = {
     "url2": "https://registry.npmmirror.com/@ffprobe-installer/win32-x64/-/win32-x64-5.1.0.tgz",
     "sha256": "c5d528e1daa9c17c71d7a600c31e1a0983ca739a20dd014159b2b7431b0b1ea7",
     "sha256_2": "97992b5e3b651c7df625831fd369eecc5ec0e9532ac98921138b1c4fbc8de96e",
+    # 两个包的实际总大小（字节）：用来按「预计耗时 = 大小 ÷ 实测速度」排先后
+    "size_hint": 38893844 + 28822426,
 }
 
 SOURCES = [
@@ -54,16 +56,19 @@ SOURCES = [
     {
         "name": "BtbN / GitHub Releases",
         "label": "GPL 版（约 205 MB）",
+        "size_hint": 205 * 1024 * 1024,
         "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
     },
     {
         "name": "GyanD / GitHub Releases",
         "label": "essentials 版（约 119 MB）",
+        "size_hint": 119 * 1024 * 1024,
         "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
     },
     {
         "name": "gyan.dev 官方构建",
         "label": "essentials 版（约 119 MB）",
+        "size_hint": 119 * 1024 * 1024,
         "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
     },
 ]
@@ -77,7 +82,7 @@ GITHUB_MIRRORS = [
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XuyangFissionToolsDownloader/1.0"
 _TARGET_FILES = ("ffmpeg.exe", "ffprobe.exe")
 _PROBE_SECONDS = 2.5
-_PROBE_BYTES = 1536 * 1024
+_PROBE_BYTES = 4 * 1024 * 1024  # 每个候选最多拉 4MB（2.5 秒内拉多少算多少），避免只测到首包突发
 
 _STATE_LOCK = threading.Lock()
 _STATE = {
@@ -202,7 +207,7 @@ def _candidates(sources=None):
                     "name": s["name"], "label": s.get("label", ""), "url": url,
                     "route_label": route_label,
                     "mode": mode, "mode_label": mlabel, "proxy": proxy,
-                    "speed": 0.0,
+                    "speed": 0.0, "size_hint": s.get("size_hint", 0),
                 }
                 if s.get("kind") == "pair":
                     c["kind"] = "pair"
@@ -239,15 +244,15 @@ def _kill_quiet(proc):
         pass
 
 
-def _probe_candidate(c, curl):
-    """快速测一个候选线路的下载速度（字节/秒）；失败返回 0"""
+def _probe_url(c, url, curl):
+    """测一个具体地址的下载速度：返回 {ok, speed, bytes, elapsed}；没拉到数据 speed=0"""
     t0 = time.time()
     got = 0
     try:
         if curl:
             cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "4"]
             cmd += _curl_proxy_args(c)
-            cmd += ["-A", _UA, c["url"]]
+            cmd += ["-A", _UA, url]
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=_clean_env(), creationflags=_no_window(),
@@ -268,35 +273,97 @@ def _probe_candidate(c, curl):
                     proc.stderr.close()
                 except Exception:
                     pass
-            return got / max(0.001, time.time() - t0) if got > 0 else 0.0
-        opener = _urllib_opener(c)
-        req = urllib.request.Request(c["url"], headers={"User-Agent": _UA})
-        deadline = t0 + _PROBE_SECONDS
-        with opener.open(req, timeout=5) as resp:
-            while got < _PROBE_BYTES and time.time() < deadline:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                got += len(chunk)
-        return got / max(0.001, time.time() - t0) if got > 0 else 0.0
+        else:
+            opener = _urllib_opener(c)
+            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            deadline = t0 + _PROBE_SECONDS
+            with opener.open(req, timeout=5) as resp:
+                while got < _PROBE_BYTES and time.time() < deadline:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    got += len(chunk)
     except Exception:
-        return 0.0
+        got = 0
+    elapsed = max(0.001, time.time() - t0)
+    if got <= 0:
+        return {"ok": False, "speed": 0.0, "bytes": 0, "elapsed": elapsed}
+    return {"ok": True, "speed": got / elapsed, "bytes": got, "elapsed": elapsed}
+
+
+def _probe_candidate(c, curl):
+    """测一个候选线路的下载速度（字节/秒）。
+    国内镜像是两个文件（ffmpeg wheel + ffprobe tgz），两个都要测；任一个不通整条线路记为 0，
+    免得测速只看第一个文件很快、下载到第二个文件才卡住/失败。失败返回 0。
+    """
+    if c.get("kind") == "pair" and c.get("url2"):
+        r1 = _probe_url(c, c["url"], curl)
+        r2 = _probe_url(c, c["url2"], curl)
+        c["probe"] = {"parts": [r1, r2]}
+        if not (r1["ok"] and r2["ok"]):
+            return 0.0
+        total_b = r1["bytes"] + r2["bytes"]
+        total_t = r1["elapsed"] + r2["elapsed"]
+        return total_b / max(0.001, total_t)
+    r = _probe_url(c, c["url"], curl)
+    c["probe"] = {"parts": [r]}
+    return r["speed"]
+
+
+# 各源解压后需要下载的总大小（字节），用来算「预计耗时」；自定义源未知，按 120MB 估
+_DEFAULT_ZIP_SIZE = 120 * 1024 * 1024
+_DEFAULT_PAIR_SIZE = 68 * 1024 * 1024
+
+
+def _size_hint(c):
+    size = c.get("size_hint") or 0
+    if size > 0:
+        return float(size)
+    return float(_DEFAULT_PAIR_SIZE if c.get("kind") == "pair" else _DEFAULT_ZIP_SIZE)
+
+
+def _probe_text(c):
+    """日志里展示的测速明细：单文件给速率；国内镜像给两个文件各自的速率"""
+    parts = ((c.get("probe") or {}).get("parts") or [])
+    if len(parts) == 2:
+        a, b = parts
+        if a.get("ok") and b.get("ok"):
+            return "ffmpeg %.0f KB/s + ffprobe %.0f KB/s" % (a["speed"] / 1024.0, b["speed"] / 1024.0)
+        if a.get("ok") and not b.get("ok"):
+            return "ffprobe 第二个文件没测通（ffmpeg 有 %.0f KB/s）" % (a["speed"] / 1024.0)
+        if b.get("ok") and not a.get("ok"):
+            return "ffmpeg 第一个文件没测通（ffprobe 有 %.0f KB/s）" % (b["speed"] / 1024.0)
+        return "两个文件都没测通"
+    if c.get("speed", 0) > 0:
+        return "%.0f KB/s" % (c["speed"] / 1024.0)
+    return "没测通"
 
 
 def _rank_candidates(cands, curl, on_change=None):
-    """逐个测速，按速度从快到慢排序；没测通的排在最后（仍会作为兜底尝试）"""
+    """逐个测速，按「预计耗时 = 大小 ÷ 实测速度」从短到长排序。
+    这样 68MB 的国内镜像即使测速略低于 205MB 的 BtbN，也会因为总耗时更短排前面；
+    没测通的排最后（仍会作为兜底尝试，不会丢）。
+    """
     total = len(cands)
     for i, c in enumerate(cands):
         _set(on_change, phase="probing",
              message="正在测速（%d/%d）：%s …" % (i + 1, total, _display(c)))
+        t0 = time.time()
         c["speed"] = _probe_candidate(c, curl)
-        _log("[下载] 测速 %s → %s" % (
-            _display(c),
-            ("%.1f KB/s" % (c["speed"] / 1024.0)) if c["speed"] > 0 else "没测通"))
-    good = sorted([c for c in cands if c["speed"] > 0], key=lambda x: -x["speed"])
+        spent = time.time() - t0
+        if c["speed"] > 0:
+            c["eta"] = _size_hint(c) / c["speed"]
+            _log("[下载] 测速 %s → %s（耗时 %.2fs，共约 %.0f MB，预计 %.1f 秒完成）" % (
+                _display(c), _probe_text(c), spent, _size_hint(c) / 1048576.0, c["eta"]))
+        else:
+            c["eta"] = 0.0
+            _log("[下载] 测速 %s → 没测通（%s，耗时 %.2fs）" % (_display(c), _probe_text(c), spent))
+
+    good = sorted([c for c in cands if c["speed"] > 0], key=lambda x: (x["eta"], -x["speed"]))
     bad = [c for c in cands if c["speed"] <= 0]
-    _log("[下载] 测速排序：" + " > ".join(
-        "%s(%s)" % (_display(c), ("%.0fKB/s" % (c["speed"] / 1024.0)) if c["speed"] > 0 else "0")
+    _log("[下载] 测速排序（按预计耗时从短到长）：" + " > ".join(
+        "%s(%s, 约%.1fs)" % (_display(c), _probe_text(c), c.get("eta") or 0.0)
+        if c["speed"] > 0 else "%s(没测通)" % _display(c)
         for c in good + bad))
     return good + bad
 
@@ -490,14 +557,15 @@ def _head_size(c, curl):
         return 0
 
 
-def _download_with_curl(c, zip_path, curl, total, on_change, guard=False):
+def _download_with_curl(c, zip_path, curl, total, on_change, guard=False,
+                        guard_limit=150000, guard_time=15):
     cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "20",
            "-o", zip_path, "-A", _UA]
     if guard:
-        # 还有备用线路时：连续 15 秒低于 150 KB/s 就中止，交给下一线路重试
-        # （GitHub 下载速度会抽风，探针选中时快、下载中途变慢的情况要能自愈）。
+        # 还有备用线路时：持续低于阈值就中止，交给下一线路重试
+        # （下载速度会抽风，探针选中时快、下载中途变慢的情况要能自愈）。
         # 这里不加 --retry：否则中止后还会在同一个慢源上白等重试。
-        cmd += ["--speed-limit", "150000", "--speed-time", "15"]
+        cmd += ["--speed-limit", str(int(guard_limit)), "--speed-time", str(int(guard_time))]
     else:
         cmd += ["--retry", "2", "--retry-delay", "2"]
     cmd += _curl_proxy_args(c)
@@ -564,11 +632,12 @@ def _download_with_urllib(c, zip_path, on_change):
     return dl, total or dl
 
 
-def _download_one_file(part_c, path, curl, on_change, guard):
+def _download_one_file(part_c, path, curl, on_change, guard, guard_limit=150000, guard_time=15):
     """下单个文件（curl 或 urllib 兜底），返回 (已下载字节, 总字节)"""
     total = _head_size(part_c, curl) if curl else 0
     if curl:
-        return _download_with_curl(part_c, path, curl, total, on_change, guard=guard)
+        return _download_with_curl(part_c, path, curl, total, on_change, guard=guard,
+                                   guard_limit=guard_limit, guard_time=guard_time)
     return _download_with_urllib(part_c, path, on_change)
 
 
@@ -590,12 +659,25 @@ def _worker(target_dir, on_change):
     _set(on_change, phase="probing", message="正在检测各下载源的下载速度…")
     ranked = _rank_candidates(cands, curl, on_change)
 
+    # 还有备用线路时，下载中持续慢于阈值就中止换线：
+    # 最快测速够快（>=1MB/s）时阈值跟着抬到 150~600KB/s，10 秒就判慢；测速都很慢时仍用 150KB/s / 15 秒兜底
+    best_speed = max([(c.get("speed") or 0.0) for c in ranked] or [0.0])
+    guard_limit, guard_time = 150000, 15
+    if best_speed >= 1024 * 1024:
+        guard_limit = int(min(600000, max(150000, best_speed * 0.2)))
+        guard_time = 10
+    _log("[下载] 开始尝试最快的线路：%s（可切换线路 %d 条；变慢阈值 %d KB/s / %d 秒）" % (
+        _display(ranked[0]), len(ranked), guard_limit // 1000, guard_time))
+
     last_err = ""
     for idx, c in enumerate(ranked):
         tmp_dir = None
+        attempt_t0 = time.time()
         try:
             tmp_dir = tempfile.mkdtemp(prefix="fftools_")
             guard = (idx + 1 < len(ranked))
+            eta_txt = ("，预计 %.1f 秒" % c["eta"]) if c.get("eta") else ""
+            _log("[下载] 第 %d/%d 条线路开始：%s%s" % (idx + 1, len(ranked), _display(c), eta_txt))
 
             if c.get("kind") == "pair":
                 # 国内镜像：ffmpeg（wheel）和 ffprobe（tgz）分两个文件下，逐个校验 sha256
@@ -611,7 +693,8 @@ def _worker(target_dir, on_change):
                          downloaded=0, total=0, percent=0.0, speed=0.0, error="",
                          message="正在从 %s 下载%s…" % (_display(c), label))
                     part_c = dict(c, url=url)
-                    d, t = _download_one_file(part_c, path, curl, on_change, guard)
+                    d, t = _download_one_file(part_c, path, curl, on_change, guard,
+                                              guard_limit=guard_limit, guard_time=guard_time)
                     if want_sha:
                         got_sha = _sha256_file(path)
                         if got_sha != want_sha:
@@ -627,7 +710,8 @@ def _worker(target_dir, on_change):
                      total=0, percent=0.0, speed=0.0, error="",
                      message="正在从 %s 下载…" % _display(c))
                 zip_path = os.path.join(tmp_dir, "ffmpeg.zip")
-                dl, total = _download_one_file(c, zip_path, curl, on_change, guard)
+                dl, total = _download_one_file(c, zip_path, curl, on_change, guard,
+                                               guard_limit=guard_limit, guard_time=guard_time)
 
                 if not zipfile.is_zipfile(zip_path):
                     raise RuntimeError("下载到的文件不是有效的 zip 压缩包")
@@ -641,7 +725,9 @@ def _worker(target_dir, on_change):
             if not ok:
                 raise RuntimeError(why)
 
-            _log("[下载] 成功：%s（%.1f MB）" % (_display(c), (dl or 0) / 1048576.0))
+            took = time.time() - attempt_t0
+            _log("[下载] 成功：%s（%.1f MB，用时 %.1fs，均速 %.0f KB/s）" % (
+                _display(c), (dl or 0) / 1048576.0, took, (dl or 0) / 1024.0 / max(0.1, took)))
             _set(on_change, running=False, phase="done", percent=100.0,
                  downloaded=dl, total=total or dl, message="组件已就绪")
             try:
@@ -652,7 +738,7 @@ def _worker(target_dir, on_change):
             return
         except Exception as e:
             last_err = "%s：%s" % (_display(c), e)
-            _log("[下载] 失败：%s：%s" % (_display(c), e))
+            _log("[下载] 失败（用时 %.1fs）：%s：%s" % (time.time() - attempt_t0, _display(c), e))
             try:
                 if tmp_dir and os.path.isdir(tmp_dir):
                     shutil.rmtree(tmp_dir, ignore_errors=True)
