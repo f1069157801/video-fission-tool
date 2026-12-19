@@ -20,6 +20,7 @@ import webview
 
 import core
 import deps
+import logger
 import updater
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,12 @@ _stop_event = threading.Event()
 _cw_proc = None          # AI 文案中心子进程
 
 CHANGELOG = [
+    ("V14.1.2", "2026-12-20", [
+        "旧驱动换 FFmpeg 从「只换 7.1 一档」改为逐档兜底：7.1 → 6.1.1 → 4.2.2（越往后构建越老、要求的显卡驱动门槛越低），每档都是下载 → 解包 → 单独试编 nvenc → 通过才替换 ffmpeg.exe（ffprobe 沿用主源），7.1 过不了会继续试 6.1.1、4.2.2；全部不过则保留当前版本并在日志写明原因",
+        "nvenc 编码/试编参数按 ffmpeg 构建自动切换：ffmpeg 4.4+ 用 -preset p4 -tune hq，4.2.2 这类老版用 -preset medium（老版不认 p4，传 p4 会直接报 Unable to parse option value；降级判定的关键字同步补上这类报错）",
+        "启动后自动静默检查新版本：有新版就弹「发现新版本（当前版本 → 新版本）」，可点「立即更新」（自动下载、替换程序目录并重启）或「暂不更新」（关闭，下次启动再提醒），也可打开发布页面；已是最新、检查失败、正在下载组件或已开着别的弹窗时不打扰；源码方式运行时说明不能自更新",
+        "修复历史记录弹窗顶部「按项目看：」标签被下拉框挤成两行的问题（下拉框改为按内容自适应宽度、标签与下拉框都不折行），并复查了主界面、历史记录、批量改名、关于、更新日志、GPU 诊断、项目档案、删除/清空确认与更新弹窗的同类文字折行 / 横向溢出",
+    ]),
     ("V14.1.1", "2026-12-20", [
         "批量改名弹窗「替换文字」一行：单选圆点、文字与两个输入框分开排版，不再被挤成竖排，弹窗变窄时整组自动换行；点输入框会自动勾上「替换文字」",
         "主界面左栏可拖动调宽：按住左栏和右侧预览之间的分隔条往左/右拖，区块标题、按钮、单选项跟着宽度自动换行；双击分隔条恢复默认宽度，宽度存本机",
@@ -1173,8 +1180,39 @@ class Api:
 
     def check_update(self):
         res = updater.check_update(core.APP_VERSION)
+        if isinstance(res, dict):
+            res["can_self_update"] = bool(self._install_exe_path())
         self._pending_update = res if (res.get("ok") and res.get("has_update") and res.get("asset")) else None
         return res
+
+    def check_update_silent(self):
+        """启动后在后台静默检查新版本：有更新就推 update_available 事件，由前端弹出
+        「发现新版本（立即更新 / 暂不更新）」；没更新 / 检查失败都不打扰。"""
+        if os.environ.get("FISSION_SKIP_AUTO_UPDATE"):
+            return {"ok": False, "skipped": True}
+
+        def _work():
+            try:
+                res = updater.check_update(core.APP_VERSION)
+                if not (isinstance(res, dict) and res.get("ok") and res.get("has_update")):
+                    logger.log_info("[更新] 启动自动检查：%s" % (
+                        ("已是最新版本（%s）" % res.get("current")) if isinstance(res, dict) and res.get("ok")
+                        else (res or {}).get("message", "检查失败")))
+                    return
+                res["can_self_update"] = bool(self._install_exe_path())
+                if res.get("asset"):
+                    self._pending_update = res
+                logger.log_info("[更新] 启动自动检查：发现新版本 %s（当前 %s）" % (
+                    res.get("latest"), res.get("current")))
+                _emit("update_available", res)
+            except Exception as e:
+                try:
+                    logger.log_info("[更新] 启动自动检查异常：%s" % e)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_work, daemon=True).start()
+        return {"ok": True}
 
     def _install_exe_path(self):
         """打包后主程序 exe 的绝对路径；源码方式运行返回空串"""

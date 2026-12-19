@@ -177,6 +177,7 @@ window.__onEvents = function (events) {
 const handlers = {
   status: (t) => { $('status-text').textContent = t || ''; },
   progress: (v) => setProgress(v),
+  update_available: (d) => showUpdateAvailable(d),
   progress_detail: (d) => {
     if (!d) { $('status-detail').textContent = ''; return; }
     const parts = [`第 ${d.cur}/${d.total} 条`];
@@ -261,6 +262,8 @@ async function init() {
     await W().frontend_ready();
     window.__inited = true;
     startThemeSync();
+    // 启动后静默检查新版本：有新版就弹「发现新版本（立即更新 / 暂不更新）」；不阻塞界面
+    setTimeout(() => { try { W().check_update_silent(); } catch (e) {} }, 1500);
     const toolsReady = await checkToolsGate();
     if (toolsReady && DIRS.length) scan(true);
   } catch (e) {
@@ -1357,6 +1360,7 @@ async function startUpdateDownload() {
   if (UPD_RUNNING) return;
   UPD_RUNNING = true;
   const b = $('btn-do-update');
+  const origLabel = b ? b.textContent : '下载并更新';
   if (b) { b.disabled = true; b.textContent = '正在更新…'; }
   $('upd-progress').classList.remove('hidden');
   $('upd-bar-fill').style.width = '0%';
@@ -1367,7 +1371,7 @@ async function startUpdateDownload() {
   try { r = await W().start_update(); } catch (e) { r = { ok: false, message: String(e) }; }
   if (!r || !r.ok) {
     UPD_RUNNING = false;
-    if (b) { b.disabled = false; b.textContent = '下载并更新'; }
+    if (b) { b.disabled = false; b.textContent = origLabel; }
     if ($('upd-status')) $('upd-status').textContent = (r && r.message) || '更新没有启动';
   }
 }
@@ -1394,6 +1398,45 @@ function renderUpdateProgress(st) {
   } else {
     $('upd-detail').textContent = st.message || '';
   }
+}
+
+/* ---------------- 启动后自动检查：发现新版本弹窗（立即更新 / 暂不更新） ---------------- */
+function showUpdateAvailable(r) {
+  if (!r || !r.has_update) return;
+  const toolsOv = $('tools-overlay');
+  if (toolsOv && !toolsOv.classList.contains('hidden')) return; // 正在下载组件，先不打扰
+  const dlg = $('dialog');
+  if (dlg && !dlg.classList.contains('hidden')) return;        // 用户正看着别的弹窗，不盖掉
+  if (UPD_RUNNING) return;
+  const canUpd = r.can_self_update !== false && !!r.asset;
+  const notes = r.notes ? `<pre class="upd-pop-notes">${esc(r.notes)}</pre>` : '';
+  const status = canUpd
+    ? '点「立即更新」会自动下载更新包、替换程序目录并重启（ffmpeg 组件、历史记录和项目档案都保留）。'
+    : (r.can_self_update === false
+      ? '当前是源码方式运行，不能自动更新；可以到发布页面下载新版本。'
+      : '这个版本没有可用的 zip 更新包，请到发布页面下载。');
+  const html = `
+    <div class="upd-pop">
+      <div class="upd-pop-title">发现新版本 <b>${esc(r.latest || '')}</b><span class="hint">（当前 ${esc(r.current || '')}）</span></div>
+      ${notes}
+      <div class="upd-row"><span id="upd-status" class="upd-status">${esc(status)}</span></div>
+      <div id="upd-progress" class="upd-progress hidden">
+        <div class="tools-bar"><i id="upd-bar-fill"></i></div>
+        <div class="tools-meta">
+          <span id="upd-percent">0%</span>
+          <span id="upd-detail" class="upd-status"></span>
+        </div>
+      </div>
+      <div id="upd-actions" class="dlg-actions">
+        ${r.html_url ? '<button id="upd-open-release" class="ghost">打开发布页面</button>' : ''}
+        <button id="upd-later" class="ghost">暂不更新</button>
+        ${canUpd ? '<button id="btn-do-update" class="primary">立即更新</button>' : ''}
+      </div>
+    </div>`;
+  openDialog(`发现新版本 ${r.latest || ''}`, html, 'info');
+  $('upd-later').onclick = () => { closeDialog(); toast('已暂不更新，下次启动还会提醒'); };
+  if ($('upd-open-release')) $('upd-open-release').onclick = () => W().open_external(r.html_url);
+  if ($('btn-do-update')) $('btn-do-update').onclick = startUpdateDownload;
 }
 
 /* ---------------- 首次启动：缺少 ffmpeg / ffprobe 的下载门禁 ---------------- */
@@ -1831,7 +1874,7 @@ async function openGpuDiag() {
     <pre class="gpu-report">${esc((r && r.report) || '')}</pre>
     <div class="hint">${r && r.file ? '完整报告已保存：' + esc(r.file) : '报告没有保存到文件'}${r && r.encoder ? ' · 当前编码器：' + esc(r.encoder) : ''}。把这份报告发给作者即可定位原因。</div>
     <div class="dlg-actions">
-      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（优先国内镜像 9.0.2，下载前自动测速；下完自动试编 nvenc，驱动偏旧会自动换用兼容旧驱动的 ffmpeg 7.1；进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
+      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（优先国内镜像 9.0.2，下载前自动测速；下完自动试编 nvenc，驱动偏旧会自动按 ffmpeg 7.1 → 6.1.1 → 4.2.2 逐档换用兼容旧驱动的版本（每档先试编，通过才换）；进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
       <button id="gpu-recheck" class="ghost" data-tip="不清缓存重新跑一次编码器试编，看现在能不能用 GPU">重新检测编码器</button>
       <button id="gpu-dir" class="ghost">打开数据目录</button>
       <button id="gpu-close">关闭</button>

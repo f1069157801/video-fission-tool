@@ -137,7 +137,7 @@ PAD_XL = 20   # 卡片内边距
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.1.1"
+APP_VERSION = "V14.1.2"
 
 AUTHOR = "旭阳"
 
@@ -1016,6 +1016,17 @@ _ENCODER_TEST_ARGS = {
 }
 
 
+def _encoder_test_args(name, ffmpeg):
+    """按本机 ffmpeg 构建返回试编参数（nvenc 老版 ffmpeg 4.2 不认 p4 preset，由 deps.nvenc_args 判断）"""
+    if name == "nvenc":
+        try:
+            import deps
+            return deps.nvenc_args(ffmpeg)
+        except Exception:
+            pass
+    return list(_ENCODER_TEST_ARGS[name])
+
+
 def _probe_encoder(ffmpeg, name):
     """用 0.2 秒黑屏试编一次，确认该硬件编码器真的能出帧。
     返回 (是否通过, 耗时秒, 报错末尾 300 字)。
@@ -1023,7 +1034,7 @@ def _probe_encoder(ffmpeg, name):
     cmd = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.2:r=30",
-        *_ENCODER_TEST_ARGS[name],
+        *_encoder_test_args(name, ffmpeg),
         "-pix_fmt", "yuv420p", "-f", "null", "-",
     ]
     t0 = time.time()
@@ -1196,7 +1207,7 @@ def diagnose_gpu():
         add("  【%s】" % name)
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "verbose", "-y",
                "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.2:r=30",
-               *_ENCODER_TEST_ARGS[name], "-pix_fmt", "yuv420p", "-f", "null", "-"]
+               *_encoder_test_args(name, ffmpeg), "-pix_fmt", "yuv420p", "-f", "null", "-"]
         rc, txt = _diag_capture(cmd, 20)
         results[name] = (rc == 0)
         add("    退出码：%s（%s）" % (rc, "成功" if rc == 0 else "失败"))
@@ -1227,7 +1238,7 @@ def diagnose_gpu():
         m2 = re.search(r"driver does not support the required nvenc api version[^\r\n]*", low_all)
         if m or m2 or "nvenc api version" in low_all:
             detail = (m.group(0) if m else "") or (m2.group(0) if m2 else "")
-            hints.append("当前 ffmpeg 构建的 nvenc 要求更高的 NVIDIA 驱动（原文：%s）。不是显卡或驱动坏了，是这份构建的门槛更高：点「重新下载并覆盖 FFmpeg 组件」会自动先装新版并试编 nvenc，驱动不够时自动换用兼容旧驱动的 ffmpeg 7.1；也可以更新 NVIDIA 驱动。" % (detail.strip()[:160] or "nvenc API version 不满足"))
+            hints.append("当前 ffmpeg 构建的 nvenc 要求更高的 NVIDIA 驱动（原文：%s）。不是显卡或驱动坏了，是这份构建的门槛更高：点「重新下载并覆盖 FFmpeg 组件」会先装新版并试编 nvenc，驱动不够时自动按 ffmpeg 7.1 → 6.1.1 → 4.2.2 逐档换用更老、门槛更低的构建（每档都先试编，通过才换）；也可以更新 NVIDIA 驱动。" % (detail.strip()[:160] or "nvenc API version 不满足"))
         if "nvcuda" in low_all or "cannot load nvcuda" in low_all:
             hints.append("ffmpeg 加载不了 nvcuda.dll：NVIDIA 驱动安装不完整、被安全软件拦截，或设备管理器里显卡被禁用。")
         if "no nvenc capable devices" in low_all or "no capable devices" in low_all or "cannot find any nvenc" in low_all:
@@ -3455,7 +3466,11 @@ def process_video(paths, out, mode, res, fps,
 
         # GPU 加速编码器选择
         if encoder == "nvenc":
-            cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-b:v", "6M"]
+            try:
+                import deps
+                cmd += deps.nvenc_args(resource_path("ffmpeg.exe"))
+            except Exception:
+                cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-b:v", "6M"]
         elif encoder == "qsv":
             cmd += ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", "6M"]
         elif encoder == "amf":
@@ -3526,6 +3541,8 @@ def process_video(paths, out, mode, res, fps,
                 "nvcuda", "nvenc", "No CUDA",
                 "out of memory", "Driver does not support",
                 "nvenc API version", "minimum required Nvidia driver",
+                "unsupported param", "preset configuration",
+                "error setting option preset",
             ]
             is_gpu_error = any(
                 e.lower() in stderr_text.lower() for e in gpu_errors

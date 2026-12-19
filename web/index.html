@@ -287,7 +287,7 @@
       <button id="btn-tools-recheck" class="ghost">重新检测</button>
       <button id="btn-tools-dir" class="ghost" data-tip="打开程序目录，可手动把 ffmpeg.exe、ffprobe.exe 放进去">打开程序目录</button>
     </div>
-    <div class="tools-hint" id="tools-hint">下载源：BtbN / GitHub Releases、GyanD / GitHub Releases、gyan.dev 官方构建（下载前自动测速选最快线路）。显卡驱动较旧时，会自动改用兼容旧驱动的 ffmpeg 7.1（同样来自国内镜像）。也可以自己下载后把 ffmpeg.exe 和 ffprobe.exe 放到程序目录，再点「重新检测」。</div>
+    <div class="tools-hint" id="tools-hint">下载源：BtbN / GitHub Releases、GyanD / GitHub Releases、gyan.dev 官方构建（下载前自动测速选最快线路）。显卡驱动较旧时，会自动按 ffmpeg 7.1 → 6.1.1 → 4.2.2 逐档换用门槛更低的旧版（国内镜像 + GitHub Releases，每档先试编 nvenc，通过才换）。也可以自己下载后把 ffmpeg.exe 和 ffprobe.exe 放到程序目录，再点「重新检测」。</div>
   </div>
 </div>
 

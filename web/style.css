@@ -964,9 +964,19 @@ label[data-tip]:hover { color: var(--text); }
 /* 历史：按项目筛选 + 按记录再生成 */
 .his-top { justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; }
 .his-top #btn-clear-history { margin-left: auto; }
-.his-filter { display: inline-flex; align-items: center; gap: 6px; }
-.his-filter select { height: 26px; font-size: 12px; max-width: 220px; }
+/* 「按项目看：」是标签，不许被下拉框挤折行（原先“看：”会被拆到第二行） */
+.his-filter { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; max-width: 100%; }
+.his-filter .hint { white-space: nowrap; flex: none; }
+.his-filter select { height: 26px; font-size: 12px; width: auto; min-width: 0; max-width: 220px; flex: 0 1 auto; }
 .his-regen { margin-left: 8px; padding: 1px 8px; font-size: 11px; flex: none; }
+
+/* 启动后自动检查更新：发现新版本弹窗 */
+.upd-pop-title { font-size: 15px; font-weight: 700; margin-bottom: 8px; }
+.upd-pop-title b { color: var(--accent); }
+.upd-pop-title .hint { font-weight: 400; margin-left: 4px; }
+.upd-pop .upd-row { margin-top: 8px; }
+.upd-pop .upd-progress { margin-top: 10px; }
+.upd-pop .dlg-actions { flex-wrap: wrap; }
 
 /* GPU 诊断 */
 .gpu-hints { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }

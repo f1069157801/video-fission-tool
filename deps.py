@@ -20,8 +20,10 @@
   4. gyan.dev 官方构建        essentials 版（约 119 MB，单 zip 含两个 exe）
 
 下完先试编 0.2 秒 nvenc：若报「minimum required nvidia driver / nvenc api version」，
-说明这份构建的 NVENC 要求比本机显卡驱动新，自动再从国内镜像下旧版 ffmpeg 7.1（约 31 MB，
-驱动门槛低）并试编；通过才替换 ffmpeg.exe（ffprobe 沿用主源的）。
+说明这份构建的 NVENC 要求比本机显卡驱动新，按 LEGACY_SOURCES 逐档换用更老、
+驱动门槛更低的构建（ffmpeg 7.1 → 6.1.1 → 4.2.2，越往后构建越老、要求的驱动门槛越低），
+每一档都单独下载并试编 nvenc，哪一档通过就替换 ffmpeg.exe（ffprobe 沿用主源的），全不通过则保留主版本。
+老版 ffmpeg（4.2.2）的 nvenc 不认 p4 preset，参数由 nvenc_args() 按构建自动切换。
 
 其中 GitHub 上的两个源会自动多出一组「gh-proxy 镜像」线路（镜像地址 = gh-proxy.com/ + 原始地址），
 测速探针会把它和源站、直连/代理一起比，哪个快走哪个；镜像挂了/慢了自动落回源站。
@@ -77,19 +79,48 @@ SOURCES = [
     },
 ]
 
-# 旧显卡驱动兜底：新版 ffmpeg 的 nvenc 可能要求更高的 NVIDIA 驱动
-# （实测 gyan 9.0.2 构建要求驱动 >= 610.00，旧驱动上 nvenc 直接报 minimum required nvidia driver）。
-# 主源下载完会先试编一次 nvenc：报驱动要求不够就自动换成下面这个旧版构建（ffmpeg 7.1，
-# 同出 gyan.dev、驱动门槛低得多，包内只有 ffmpeg.exe，ffprobe 沿用主源下的那个）。
-# 同样走国内清华镜像，校验 sha256。
+# 旧显卡驱动兜底：新版 ffmpeg 的 nvenc 对 NVIDIA 驱动版本有门槛
+# （实测 gyan 9.0.2 构建要求驱动 ≥610.00，旧驱动上 nvenc 直接报 minimum required nvidia driver）。
+# 主源下载完会先试编一次 nvenc：报驱动要求不够就按下面顺序逐档换用更老、门槛更低的构建，
+# 每一档都「下载 → 解包单独试编 0.2 秒 nvenc → 通过才替换 ffmpeg.exe（ffprobe 沿用主源下的）」，
+# 不通过就继续下一档；全部不通过则保留主版本（显卡编码不可用时用 CPU）。
+# 只固守一档不够：旧驱动可能连 7.1 也过不了（工作机实测重下后仍报同样错）。
+# 顺序＝构建从新到旧，NVENC 要求的驱动门槛逐档降低（8.0.1 已去掉：它比 7.1 还新，7.1 被驱动拒绝时它必然也被拒）：
+#  1) ffmpeg 7.1        ← imageio-ffmpeg 0.6.0 wheel（31 MB，清华 + 腾讯镜像；preset p4）
+#  2) ffmpeg 6.1.1      ← GyanD GitHub Release essentials zip（87 MB）
+#  3) ffmpeg 4.2.2      ← imageio-ffmpeg 0.5.1 wheel（23 MB，清华 + 腾讯镜像；老版 preset 不认 p4，参数见 nvenc_args()）
 LEGACY_SOURCES = [
     {
         "kind": "wheel",
+        "version": "7.1",
         "name": "国内镜像旧版（兼容旧显卡驱动）",
         "label": "ffmpeg 7.1（约 31 MB）",
-        "url": "https://pypi.tuna.tsinghua.edu.cn/packages/2c/c6/fa760e12a2483469e2bf5058c5faff664acf66cadb4df2ad6205b016a73d/imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl",
+        "urls": [
+            "https://pypi.tuna.tsinghua.edu.cn/packages/2c/c6/fa760e12a2483469e2bf5058c5faff664acf66cadb4df2ad6205b016a73d/imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl",
+            "https://mirrors.cloud.tencent.com/pypi/packages/2c/c6/fa760e12a2483469e2bf5058c5faff664acf66cadb4df2ad6205b016a73d/imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl",
+        ],
         "sha256": "02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a",
         "size_hint": 31246824,
+    },
+    {
+        "kind": "zip",
+        "version": "6.1.1",
+        "name": "GyanD / GitHub Releases 6.1.1",
+        "label": "ffmpeg 6.1.1 essentials（约 87 MB）",
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/6.1.1/ffmpeg-6.1.1-essentials_build.zip",
+        "size_hint": 87520045,
+    },
+    {
+        "kind": "wheel",
+        "version": "4.2.2",
+        "name": "国内镜像老版（很老的显卡驱动）",
+        "label": "ffmpeg 4.2.2（约 23 MB）",
+        "urls": [
+            "https://pypi.tuna.tsinghua.edu.cn/packages/a9/1c/1b9c72bf839def47626436ea5ebaf643404f7850482c5fafd71a3deeaa94/imageio_ffmpeg-0.5.1-py3-none-win_amd64.whl",
+            "https://mirrors.cloud.tencent.com/pypi/packages/a9/1c/1b9c72bf839def47626436ea5ebaf643404f7850482c5fafd71a3deeaa94/imageio_ffmpeg-0.5.1-py3-none-win_amd64.whl",
+        ],
+        "sha256": "1521e79e253bedbdd36a547e0cbd94a025ba0b558e17f08fea687d805a0e4698",
+        "size_hint": 22619891,
     },
 ]
 
@@ -213,6 +244,13 @@ def _routes(url):
     return out
 
 
+def _source_urls(s):
+    """同一个源可以有多条下载地址（例如同一个 wheel 同时放清华、腾讯镜像）"""
+    if s.get("url"):
+        return [s["url"]]
+    return list(s.get("urls") or [])
+
+
 def _candidates(sources=None):
     """展开所有「源 × 线路（镜像 / 源站）× 直连或代理」组合"""
     srcs = sources if sources is not None else _sources()
@@ -221,23 +259,39 @@ def _candidates(sources=None):
         modes.append(("proxy", "代理", p))
     out = []
     for s in srcs:
-        for route_label, url in _routes(s["url"]):
-            for mode, mlabel, proxy in modes:
-                c = {
-                    "name": s["name"], "label": s.get("label", ""), "url": url,
-                    "route_label": route_label,
-                    "mode": mode, "mode_label": mlabel, "proxy": proxy,
-                    "speed": 0.0, "size_hint": s.get("size_hint", 0),
-                }
-                if s.get("kind") == "pair":
-                    c["kind"] = "pair"
-                    c["url2"] = s["url2"]
-                    c["sha256"] = s["sha256"]
-                    c["sha256_2"] = s["sha256_2"]
-                elif s.get("kind") == "wheel":
-                    c["kind"] = "wheel"
-                    c["sha256"] = s.get("sha256", "")
-                out.append(c)
+        raws = _source_urls(s)
+        for raw in raws:
+            host_lbl = ""
+            if len(raws) > 1:
+                try:
+                    from urllib.parse import urlparse
+                    host = urlparse(raw).netloc.lower()
+                    host_lbl = ("清华镜像" if "tsinghua" in host
+                                else "腾讯镜像" if "tencent" in host else host)
+                except Exception:
+                    host_lbl = ""
+            for route_label, url in _routes(raw):
+                if host_lbl:
+                    route_label = (host_lbl + "·" + route_label) if route_label else host_lbl
+                for mode, mlabel, proxy in modes:
+                    c = {
+                        "name": s["name"], "label": s.get("label", ""), "url": url,
+                        "route_label": route_label,
+                        "mode": mode, "mode_label": mlabel, "proxy": proxy,
+                        "speed": 0.0, "size_hint": s.get("size_hint", 0),
+                        "version": s.get("version", ""),
+                    }
+                    if s.get("kind") == "pair":
+                        c["kind"] = "pair"
+                        c["url2"] = s["url2"]
+                        c["sha256"] = s["sha256"]
+                        c["sha256_2"] = s["sha256_2"]
+                    elif s.get("kind") == "wheel":
+                        c["kind"] = "wheel"
+                        c["sha256"] = s.get("sha256", "")
+                    elif s.get("kind") == "zip":
+                        c["kind"] = "zip"
+                    out.append(c)
     return out
 
 
@@ -452,7 +506,38 @@ def verify_tools(directory=None):
     return True, ""
 
 
-_NVENC_TEST_ARGS = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-b:v", "6M"]
+_NVENC_ARGS_MODERN = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-b:v", "6M"]
+_NVENC_ARGS_LEGACY = ["-c:v", "h264_nvenc", "-preset", "medium", "-b:v", "6M"]
+_NVENC_ARGS_CACHE = {}
+
+
+def nvenc_args(ffmpeg_path=None):
+    """按这份 ffmpeg 构建返回 nvenc 编码 / 试编参数（core 和 deps 共用）。
+    ffmpeg 4.4+ 的 preset 是 p1~p7、支持 -tune hq；4.2 这类老版 preset 是编号/老名字，
+    传 p4 会直接报 Unable to parse option value "p4"，所以要按构建自动切换。"""
+    p = ffmpeg_path or os.path.join(tool_dir(), "ffmpeg.exe")
+    try:
+        st = os.stat(p)
+        key = (os.path.abspath(p), st.st_size, int(st.st_mtime))
+    except Exception:
+        return list(_NVENC_ARGS_MODERN)
+    hit = _NVENC_ARGS_CACHE.get(key)
+    if hit:
+        return list(hit)
+    args = list(_NVENC_ARGS_MODERN)
+    try:
+        r = subprocess.run(
+            [p, "-hide_banner", "-h", "encoder=h264_nvenc"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            creationflags=_no_window(), stdin=subprocess.DEVNULL, timeout=15,
+        )
+        txt = (r.stdout or b"").decode("utf-8", "replace").lower()
+        if "p4" not in txt or "-tune" not in txt:
+            args = list(_NVENC_ARGS_LEGACY)
+    except Exception:
+        pass
+    _NVENC_ARGS_CACHE[key] = tuple(args)
+    return args
 
 
 def _has_nvidia_gpu():
@@ -476,7 +561,7 @@ def _nvenc_probe(ffmpeg_path):
         return "na", ""
     cmd = [ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
            "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.2:r=30",
-           *_NVENC_TEST_ARGS, "-pix_fmt", "yuv420p", "-f", "null", "-"]
+           *nvenc_args(ffmpeg_path), "-pix_fmt", "yuv420p", "-f", "null", "-"]
     try:
         p = subprocess.run(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -495,23 +580,25 @@ def _nvenc_probe(ffmpeg_path):
     return "bad", tail
 
 
-def _extract_wheel_ffmpeg(wheel_path, out_path):
-    """从 imageio-ffmpeg 的 wheel 里取出 ffmpeg.exe 写到 out_path（.part 写完再替换）"""
-    with zipfile.ZipFile(wheel_path) as z:
+def _extract_single_tool(zip_path, out_path):
+    """从 zip / wheel 里取出 ffmpeg.exe（不含 ffprobe）写到 out_path（.part 写完再替换）。
+    兼容：imageio-ffmpeg wheel（imageio_ffmpeg/binaries/ffmpeg-win64-v7.1.exe）、
+    GyanD 发布 zip（ffmpeg-8.0.1-essentials_build/bin/ffmpeg.exe）。"""
+    with zipfile.ZipFile(zip_path) as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
         cands = [
             n for n in names
-            if n.replace("\\", "/").lower().startswith("imageio_ffmpeg/binaries/")
-            and os.path.basename(n).lower().startswith("ffmpeg")
+            if os.path.basename(n.replace("\\", "/")).lower().startswith("ffmpeg")
             and n.lower().endswith(".exe")
         ]
         if not cands:
-            cands = [
-                n for n in names
-                if os.path.basename(n).lower().startswith("ffmpeg") and n.lower().endswith(".exe")
-            ]
-        if not cands:
-            raise RuntimeError("wheel 里没有 ffmpeg.exe")
+            raise RuntimeError("压缩包里没有 ffmpeg.exe")
+        pref = [
+            n for n in cands
+            if "/bin/" in ("/" + n.replace("\\", "/").lower())
+            or "/binaries/" in ("/" + n.replace("\\", "/").lower())
+        ]
+        cands = pref or cands
         cands.sort(key=len)
         tmp = out_path + ".part"
         with z.open(cands[0]) as src, open(tmp, "wb") as dst:
@@ -519,57 +606,71 @@ def _extract_wheel_ffmpeg(wheel_path, out_path):
     os.replace(tmp, out_path)
 
 
+def _extract_wheel_ffmpeg(wheel_path, out_path):
+    """兼容旧调用：从 wheel 里取出 ffmpeg.exe 写到 out_path"""
+    _extract_single_tool(wheel_path, out_path)
+
+
 def _try_legacy_ffmpeg(target_dir, on_change, curl, guard_limit, guard_time, detail=""):
-    """主 ffmpeg 的 nvenc 报「要求更高驱动」时，自动下载旧版 ffmpeg 并试编；
-    试编通过才替换程序目录里的 ffmpeg.exe（ffprobe 不动）。成功返回 True。"""
-    cands = _candidates(LEGACY_SOURCES)
-    if not cands:
-        return False
-    label = LEGACY_SOURCES[0].get("label", "旧版")
-    _log("[下载] 当前 ffmpeg 的 nvenc 要求更高驱动（%s），自动换用兼容旧驱动的 ffmpeg（%s）" % (
-        (detail or "原因未明")[:200], label))
-    try:
-        ranked = _rank_candidates(cands, curl, None)
-    except Exception:
-        ranked = cands
+    """主 ffmpeg 的 nvenc 报「要求更高驱动」时，按 LEGACY_SOURCES 从新到老逐档换用旧版 ffmpeg：
+    每档都下载 → 解包单独试编 0.2 秒 nvenc → 通过才替换程序目录里的 ffmpeg.exe（ffprobe 不动）。
+    成功返回该档版本号（如 "7.1"）；全部不通过返回空串（保留当前版本）。"""
+    tiers = [s for s in LEGACY_SOURCES if s and _source_urls(s)]
+    if not tiers:
+        return ""
+    _log("[下载] 当前 ffmpeg 的 nvenc 要求更高驱动（%s），开始逐档尝试兼容旧驱动的旧版 ffmpeg（共 %d 档）" % (
+        (detail or "原因未明")[:200], len(tiers)))
     last = ""
-    for idx, c in enumerate(ranked):
-        tmp_dir = None
+    for ti, s in enumerate(tiers):
+        version = str(s.get("version") or s.get("label") or "旧版")
+        label = s.get("label", "旧版")
         try:
-            tmp_dir = tempfile.mkdtemp(prefix="fflegacy_")
-            wheel = os.path.join(tmp_dir, "legacy.whl")
-            _set(on_change, phase="downloading",
-                 source="%s（兼容旧驱动）" % _display(c),
-                 downloaded=0, total=c.get("size_hint") or 0, percent=0.0, speed=0.0, error="",
-                 message="当前显卡驱动较旧，正在下载兼容旧驱动的 FFmpeg（%s）…" % label)
-            _log("[下载] 旧驱动兜底开始：%s" % _display(c))
-            dl, _total = _download_one_file(c, wheel, curl, on_change, idx + 1 < len(ranked),
-                                            guard_limit=guard_limit, guard_time=guard_time)
-            want = c.get("sha256") or ""
-            if want and _sha256_file(wheel) != want:
-                raise RuntimeError("兼容版校验失败（sha256 不一致）")
-            if not zipfile.is_zipfile(wheel):
-                raise RuntimeError("下载到的兼容版不是有效的 zip")
-            stage = os.path.join(tmp_dir, "ffmpeg_stage.exe")
-            _extract_wheel_ffmpeg(wheel, stage)
-            st, dt = _nvenc_probe(stage)
-            if st != "ok":
-                raise RuntimeError("兼容版 nvenc 试编未通过（%s）" % ((dt or "原因未明")[:160]))
-            os.replace(stage, os.path.join(target_dir, "ffmpeg.exe"))
-            _log("[下载] 旧驱动兜底成功：已换用兼容旧驱动的 ffmpeg（%.1f MB，nvenc 试编通过）" % (
-                (dl or 0) / 1048576.0))
-            return True
-        except Exception as e:
-            last = str(e)
-            _log("[下载] 旧驱动兜底失败：%s：%s" % (_display(c), e))
-        finally:
+            ranked = _rank_candidates(_candidates([s]), curl, None)
+        except Exception:
+            ranked = _candidates([s])
+        if not ranked:
+            continue
+        _log("[下载] 旧驱动兜底第 %d/%d 档：%s（%s）" % (ti + 1, len(tiers), label, version))
+        for idx, c in enumerate(ranked):
+            tmp_dir = None
             try:
-                if tmp_dir and os.path.isdir(tmp_dir):
-                    shutil.rmtree(tmp_dir, ignore_errors=True)
-            except Exception:
-                pass
-    _log("[下载] 旧驱动兜底全部失败：%s" % (last or "无可用线路"))
-    return False
+                tmp_dir = tempfile.mkdtemp(prefix="fflegacy_")
+                pkg = os.path.join(tmp_dir, "legacy.pkg")
+                _set(on_change, phase="probing",
+                     source="%s（兼容旧驱动 %s，第 %d/%d 档）" % (_display(c), version, ti + 1, len(tiers)),
+                     downloaded=0, total=c.get("size_hint") or 0, percent=0.0, speed=0.0, error="",
+                     message="当前显卡驱动较旧，正在下载兼容旧驱动的 FFmpeg %s（第 %d/%d 档）…" % (
+                         version, ti + 1, len(tiers)))
+                _log("[下载] 旧驱动兜底下载：%s（第 %d/%d 档 %s）" % (
+                    _display(c), ti + 1, len(tiers), version))
+                _download_one_file(c, pkg, curl, on_change, idx + 1 < len(ranked),
+                                   guard_limit=guard_limit, guard_time=guard_time)
+                want = c.get("sha256") or ""
+                if want and _sha256_file(pkg) != want:
+                    raise RuntimeError("兼容版校验失败（sha256 不一致）")
+                if not zipfile.is_zipfile(pkg):
+                    raise RuntimeError("下载到的兼容版不是有效的 zip")
+                stage = os.path.join(tmp_dir, "ffmpeg_stage.exe")
+                _extract_single_tool(pkg, stage)
+                st, dt = _nvenc_probe(stage)
+                if st != "ok":
+                    raise RuntimeError("该档 nvenc 试编未通过（%s）" % ((dt or st or "原因未明")[:160]))
+                os.replace(stage, os.path.join(target_dir, "ffmpeg.exe"))
+                _log("[下载] 旧驱动兜底成功：已换用兼容旧驱动的 ffmpeg %s（%s，nvenc 试编通过）" % (
+                    version, _display(c)))
+                return version
+            except Exception as e:
+                last = str(e)
+                _log("[下载] 旧驱动兜底失败（%s，第 %d/%d 档 %s）：%s" % (
+                    _display(c), ti + 1, len(tiers), version, e))
+            finally:
+                try:
+                    if tmp_dir and os.path.isdir(tmp_dir):
+                        shutil.rmtree(tmp_dir, ignore_errors=True)
+                except Exception:
+                    pass
+    _log("[下载] 旧驱动兜底全部失败（%s）：保留当前 ffmpeg（显卡编码不可用时用 CPU）" % (last or "无可用线路"))
+    return ""
 
 
 def start_download(target_dir, on_change=None):
@@ -868,7 +969,8 @@ def _worker(target_dir, on_change):
             if not ok:
                 raise RuntimeError(why)
 
-            # 显卡编码兼容性：主 ffmpeg 的 nvenc 若要求更高驱动，自动换旧版 ffmpeg
+            # 显卡编码兼容性：主 ffmpeg 的 nvenc 若要求更高驱动，逐档换用更老的 ffmpeg 并试编
+            legacy_ver = ""
             try:
                 nv_st, nv_dt = _nvenc_probe(os.path.join(target_dir, "ffmpeg.exe"))
             except Exception:
@@ -876,14 +978,17 @@ def _worker(target_dir, on_change):
             if nv_st == "driver":
                 _set(on_change, phase="probing",
                      message="当前显卡驱动较旧，正在自动换用兼容旧驱动的 FFmpeg 版本…")
-                if not _try_legacy_ffmpeg(target_dir, on_change, curl, guard_limit, guard_time, nv_dt):
-                    _log("[下载] 兼容旧驱动的 ffmpeg 也未成功，保留当前版本（显卡编码不可用时用 CPU）")
+                legacy_ver = _try_legacy_ffmpeg(target_dir, on_change, curl, guard_limit, guard_time, nv_dt)
+                if not legacy_ver:
+                    _log("[下载] 兼容旧驱动的 ffmpeg 各档都未成功，保留当前版本（显卡编码不可用时用 CPU）")
 
             took = time.time() - attempt_t0
-            _log("[下载] 成功：%s（%.1f MB，用时 %.1fs，均速 %.0f KB/s）" % (
-                _display(c), (dl or 0) / 1048576.0, took, (dl or 0) / 1024.0 / max(0.1, took)))
+            done_msg = ("组件已就绪（已换用兼容旧驱动的 FFmpeg %s）" % legacy_ver) if legacy_ver else "组件已就绪"
+            _log("[下载] 成功：%s（%.1f MB，用时 %.1fs，均速 %.0f KB/s）%s" % (
+                _display(c), (dl or 0) / 1048576.0, took, (dl or 0) / 1024.0 / max(0.1, took),
+                ("；最终 ffmpeg %s" % legacy_ver) if legacy_ver else ""))
             _set(on_change, running=False, phase="done", percent=100.0,
-                 downloaded=dl, total=total or dl, message="组件已就绪")
+                 downloaded=dl, total=total or dl, message=done_msg)
             try:
                 if tmp_dir and os.path.isdir(tmp_dir):
                     shutil.rmtree(tmp_dir, ignore_errors=True)
