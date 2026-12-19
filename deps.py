@@ -14,6 +14,10 @@
   1. BtbN / GitHub Releases   GPL 版（约 205 MB）
   2. GyanD / GitHub Releases  essentials 版（约 119 MB）
   3. gyan.dev 官方构建        essentials 版（约 119 MB）
+
+其中 GitHub 上的两个源会自动多出一组「gh-proxy 镜像」线路（镜像地址 = gh-proxy.com/ + 原始地址），
+测速探针会把它和源站、直连/代理一起比，哪个快走哪个；镜像挂了/慢了自动落回源站。
+
 可以用环境变量 FISSION_FFMPEG_URL 或程序目录下 ffmpeg_source.txt 指定自建镜像。
 """
 
@@ -44,6 +48,12 @@ SOURCES = [
         "label": "essentials 版（约 119 MB）",
         "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
     },
+]
+
+# GitHub 下载加速镜像（前缀式：镜像地址 = 前缀 + 原始 GitHub 地址）
+# 只对 https://github.com/ 开头的地址生效；镜像不通或慢时，测速探针会把流量排回源站
+GITHUB_MIRRORS = [
+    ("gh-proxy 镜像", "https://gh-proxy.com/"),
 ]
 
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XuyangFissionToolsDownloader/1.0"
@@ -141,25 +151,38 @@ def _http_proxies():
     return out
 
 
+def _routes(url):
+    """给一个下载地址生成线路：GitHub 地址「镜像在前、源站在后」，其他地址只有源站"""
+    out = []
+    if url.startswith("https://github.com/"):
+        for label, prefix in GITHUB_MIRRORS:
+            out.append((label, prefix + url))
+    out.append(("", url))
+    return out
+
+
 def _candidates(sources=None):
-    """展开所有「源 × 线路」组合（直连永远在；机器配了代理才加代理线路）"""
+    """展开所有「源 × 线路（镜像 / 源站）× 直连或代理」组合"""
     srcs = sources if sources is not None else _sources()
     modes = [("direct", "直连", "")]
     for p in _http_proxies():
         modes.append(("proxy", "代理", p))
     out = []
     for s in srcs:
-        for mode, mlabel, proxy in modes:
-            out.append({
-                "name": s["name"], "label": s.get("label", ""), "url": s["url"],
-                "mode": mode, "mode_label": mlabel, "proxy": proxy,
-                "speed": 0.0,
-            })
+        for route_label, url in _routes(s["url"]):
+            for mode, mlabel, proxy in modes:
+                out.append({
+                    "name": s["name"], "label": s.get("label", ""), "url": url,
+                    "route_label": route_label,
+                    "mode": mode, "mode_label": mlabel, "proxy": proxy,
+                    "speed": 0.0,
+                })
     return out
 
 
 def _display(c):
-    return "%s（%s）" % (c["name"], c["mode_label"])
+    via = "·".join(x for x in (c.get("route_label", ""), c["mode_label"]) if x)
+    return "%s（%s）" % (c["name"], via)
 
 
 def _curl_proxy_args(c):

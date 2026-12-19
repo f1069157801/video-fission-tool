@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +27,13 @@ GITHUB_REPO = "f1069157801/video-fission-tool"
 
 _API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
 _UA = "XuyangFissionUpdater/1.0"
+
+# Release 附件下载加速镜像（前缀式：镜像地址 = 前缀 + 原始 GitHub 地址）
+# 下载前会先测速：镜像 / 源站哪个快走哪个，失败或中途变慢自动换下一条
+GITHUB_MIRRORS = [
+    ("gh-proxy 镜像", "https://gh-proxy.com/"),
+]
+_PROBE_SECONDS = 3
 
 
 def repo_slug():
@@ -116,13 +124,106 @@ def check_update(current_version):
     }
 
 
-def download_asset(asset, dest_dir, on_progress=None):
-    """下载 Release 附件到 dest_dir，返回 (本地路径, sha256)；有 digest 时校验"""
-    os.makedirs(dest_dir, exist_ok=True)
-    dest = os.path.join(dest_dir, asset.get("name") or "update.zip")
+def _asset_candidates(url):
+    """更新包候选线路：GitHub 附件「镜像在前、源站在后」，其他地址只有源站"""
+    out = []
+    if url.startswith("https://github.com/"):
+        for label, prefix in GITHUB_MIRRORS:
+            out.append((label, prefix + url))
+    out.append(("GitHub 源站", url))
+    return out
+
+
+def _find_curl():
+    """系统自带 curl.exe（Win10 1803+ 随系统附带）；没有返回空串"""
+    p = shutil.which("curl")
+    if p:
+        return p
+    cand = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    return cand if os.path.exists(cand) else ""
+
+
+def _probe_url(url, curl):
+    """用 curl 试拉最多 _PROBE_SECONDS 秒，返回平均速度（字节/秒）；失败返回 0"""
+    fd, tmp = tempfile.mkstemp(prefix="fission_upd_probe_")
+    os.close(fd)
+    t0 = time.time()
+    try:
+        subprocess.run(
+            [curl, "-sS", "-L", "--fail", "--connect-timeout", "4",
+             "--max-time", str(_PROBE_SECONDS), "-A", _UA, "-o", tmp, url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=_PROBE_SECONDS + 8,
+        )
+        got = os.path.getsize(tmp)
+        return got / max(0.001, time.time() - t0) if got > 0 else 0.0
+    except Exception:
+        return 0.0
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _report(on_progress, st):
+    if on_progress:
+        try:
+            on_progress(st)
+        except Exception:
+            pass
+
+
+def _download_one(url, dest, total, on_progress, curl, guard):
+    """从单个地址下载到 dest，返回文件 sha256；有 curl 用 curl（带速度兜底），否则用 urllib"""
+    if curl:
+        cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "20",
+               "-o", dest, "-A", _UA]
+        if guard:
+            # 还有备用线路：连续 15 秒低于 150 KB/s 就中止，换下一条
+            cmd += ["--speed-limit", "150000", "--speed-time", "15"]
+        else:
+            cmd += ["--retry", "2", "--retry-delay", "2"]
+        cmd.append(url)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, creationflags=flags,
+        )
+        t0 = time.time()
+        last_emit = 0.0
+        while proc.poll() is None:
+            now = time.time()
+            if now - last_emit >= 0.2:
+                last_emit = now
+                dl = os.path.getsize(dest) if os.path.exists(dest) else 0
+                _report(on_progress, {
+                    "phase": "downloading", "downloaded": dl, "total": total,
+                    "percent": round(min(100.0, dl * 100.0 / total), 1) if total else 0.0,
+                    "speed": dl / max(0.001, now - t0),
+                })
+            time.sleep(0.1)
+        err = ""
+        try:
+            err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+            proc.stderr.close()
+        except Exception:
+            pass
+        if proc.returncode != 0:
+            raise RuntimeError("下载中断（结束码 %s）%s" % (
+                proc.returncode, ("：" + err[:120]) if err else ""))
+        return _sha256_file(dest)
+
     req = urllib.request.Request(
-        asset["url"], headers={"User-Agent": _UA, "Accept": "application/octet-stream"})
-    total = int(asset.get("size") or 0)
+        url, headers={"User-Agent": _UA, "Accept": "application/octet-stream"})
     dl = 0
     t0 = time.time()
     last_emit = 0.0
@@ -142,30 +243,59 @@ def download_asset(asset, dest_dir, on_progress=None):
                 h.update(chunk)
                 dl += len(chunk)
                 now = time.time()
-                if on_progress and (now - last_emit >= 0.2):
+                if now - last_emit >= 0.2:
                     last_emit = now
-                    try:
-                        on_progress({
-                            "phase": "downloading",
-                            "downloaded": dl,
-                            "total": total,
-                            "percent": round(min(100.0, dl * 100.0 / total), 1) if total else 0.0,
-                            "speed": dl / max(0.001, now - t0),
-                        })
-                    except Exception:
-                        pass
+                    _report(on_progress, {
+                        "phase": "downloading", "downloaded": dl, "total": total,
+                        "percent": round(min(100.0, dl * 100.0 / total), 1) if total else 0.0,
+                        "speed": dl / max(0.001, now - t0),
+                    })
+    return h.hexdigest().lower()
 
-    got = h.hexdigest().lower()
+
+def download_asset(asset, dest_dir, on_progress=None):
+    """下载 Release 附件到 dest_dir，返回 (本地路径, sha256)；有 digest 时校验
+
+    多条线路（镜像 / 源站）先测速排序，再逐条尝试：失败或中途变慢就换下一条。
+    """
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, asset.get("name") or "update.zip")
+    total = int(asset.get("size") or 0)
+    urls = _asset_candidates(asset["url"])
+    curl = _find_curl()
+    ordered = urls
+    if curl and len(urls) > 1:
+        scored = []
+        for i, (label, url) in enumerate(urls):
+            _report(on_progress, {
+                "phase": "probing",
+                "message": "正在检测更新包下载线路（%d/%d）：%s …" % (i + 1, len(urls), label),
+            })
+            scored.append((_probe_url(url, curl), i, label, url))
+        good = sorted([x for x in scored if x[0] > 0], key=lambda x: (-x[0], x[1]))
+        ordered = [(label, url) for _s, _i, label, url in good]
+        ordered += [(label, url) for s, _i, label, url in scored if s <= 0]
+
+    want = ""
     digest = (asset.get("digest") or "").strip().lower()
     if digest.startswith("sha256:"):
         want = digest.split(":", 1)[1].strip()
-        if want and want != got:
+
+    last_err = ""
+    for k, (label, url) in enumerate(ordered):
+        try:
+            got = _download_one(url, dest, total, on_progress, curl, guard=(k + 1 < len(ordered)))
+            if want and want != got:
+                raise RuntimeError("更新包校验失败（SHA256 不一致），已放弃安装")
+            return dest, got
+        except Exception as e:
+            last_err = "%s：%s" % (label, e)
             try:
-                os.remove(dest)
+                if os.path.exists(dest):
+                    os.remove(dest)
             except Exception:
                 pass
-            raise RuntimeError("更新包校验失败（SHA256 不一致），已放弃安装")
-    return dest, got
+    raise RuntimeError("更新包下载失败（%s）" % (last_err or "没有可用的下载线路"))
 
 
 def prepare_update(zip_path, extract_dir, exe_name=None):
