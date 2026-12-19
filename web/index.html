@@ -212,6 +212,9 @@
     </div>
   </aside>
 
+  <!-- 左栏 / 右栏拖动分隔条（双击恢复默认宽度） -->
+  <div class="splitter" id="rail-split" data-tip="按住左右拖动可调左栏宽度，双击恢复默认" title="拖动调整左栏宽度，双击恢复默认"></div>
+
   <!-- 右侧：拼接预览 + 统计 + 日志 -->
   <main class="stage">
     <div class="strip-head">
@@ -270,7 +273,7 @@
   <div class="tools-card">
     <div class="tools-badge">FF</div>
     <h3 id="tools-title">缺少视频处理组件</h3>
-    <p class="tools-desc" id="tools-desc">首次使用需要下载 FFmpeg（含 ffmpeg.exe 和 ffprobe.exe，约 110~205 MB）。点下载会先给各下载源测速、自动选最快的线路；下载一次后保存在程序目录，之后离线可用。</p>
+    <p class="tools-desc" id="tools-desc">首次使用需要下载 FFmpeg（含 ffmpeg.exe 和 ffprobe.exe，约 110~205 MB）。点下载会先给各下载源测速、自动选最快的线路；下完自动试编显卡编码，驱动偏旧时自动换用兼容旧驱动的版本；下载一次后保存在程序目录，之后离线可用。</p>
     <div id="tools-progress" class="tools-progress hidden">
       <div class="tools-bar"><i id="tools-bar-fill"></i></div>
       <div class="tools-meta">
@@ -284,7 +287,7 @@
       <button id="btn-tools-recheck" class="ghost">重新检测</button>
       <button id="btn-tools-dir" class="ghost" data-tip="打开程序目录，可手动把 ffmpeg.exe、ffprobe.exe 放进去">打开程序目录</button>
     </div>
-    <div class="tools-hint" id="tools-hint">下载源：BtbN / GitHub Releases、GyanD / GitHub Releases、gyan.dev 官方构建（下载前自动测速选最快线路）。也可以自己下载后把 ffmpeg.exe 和 ffprobe.exe 放到程序目录，再点「重新检测」。</div>
+    <div class="tools-hint" id="tools-hint">下载源：BtbN / GitHub Releases、GyanD / GitHub Releases、gyan.dev 官方构建（下载前自动测速选最快线路）。显卡驱动较旧时，会自动改用兼容旧驱动的 ffmpeg 7.1（同样来自国内镜像）。也可以自己下载后把 ffmpeg.exe 和 ffprobe.exe 放到程序目录，再点「重新检测」。</div>
   </div>
 </div>
 

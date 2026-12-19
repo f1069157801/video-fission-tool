@@ -1831,7 +1831,7 @@ async function openGpuDiag() {
     <pre class="gpu-report">${esc((r && r.report) || '')}</pre>
     <div class="hint">${r && r.file ? '完整报告已保存：' + esc(r.file) : '报告没有保存到文件'}${r && r.encoder ? ' · 当前编码器：' + esc(r.encoder) : ''}。把这份报告发给作者即可定位原因。</div>
     <div class="dlg-actions">
-      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（优先国内镜像 9.0.2，下载前自动测速；下载进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
+      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（优先国内镜像 9.0.2，下载前自动测速；下完自动试编 nvenc，驱动偏旧会自动换用兼容旧驱动的 ffmpeg 7.1；进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
       <button id="gpu-recheck" class="ghost" data-tip="不清缓存重新跑一次编码器试编，看现在能不能用 GPU">重新检测编码器</button>
       <button id="gpu-dir" class="ghost">打开数据目录</button>
       <button id="gpu-close">关闭</button>
@@ -1868,8 +1868,8 @@ function openBatchRename() {
     <div class="field"><label>改法</label>
       <div class="radios radios-col">
         <label class="check"><input type="radio" name="br-mode" value="date" checked> 把文件名里的日期改成今天（${esc(today)}；认得 12.17 / 12-17 / 12月17日 / 20261217 这些写法，保持原来的写法）</label>
-        <label class="check"><input type="radio" name="br-mode" value="text"> 替换文字：
-          <input id="br-find" class="br-in" placeholder="原名里的文字" spellcheck="false"> → <input id="br-replace" class="br-in" placeholder="换成什么" spellcheck="false"></label>
+        <label class="check br-text-opt"><input type="radio" name="br-mode" value="text"><span class="br-lbl">替换文字：</span>
+          <span class="br-fields"><input id="br-find" class="br-in" placeholder="原名里的文字" spellcheck="false"><span class="br-arrow">→</span><input id="br-replace" class="br-in" placeholder="换成什么" spellcheck="false"></span></label>
       </div></div>
     <div class="hint">新名字和文件夹里已有文件重名的，会自动跳过并标出原因，不会覆盖任何文件。先点「预览会怎么改」核对清单，再执行。</div>
     <div id="br-result" class="br-result"></div>
@@ -1891,6 +1891,13 @@ function openBatchRename() {
   };
   document.querySelectorAll('input[name="br-mode"]').forEach((r) => {
     r.onchange = () => { disarm(); $('br-apply').disabled = true; $('br-result').innerHTML = ''; };
+  });
+  ['br-find', 'br-replace'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('focus', () => {
+      const r = document.querySelector('input[name="br-mode"][value="text"]');
+      if (r && !r.checked) { r.checked = true; disarm(); $('br-apply').disabled = true; $('br-result').innerHTML = ''; }
+    });
   });
   $('br-preview').onclick = async () => { disarm(); await batchRenameCall(true); };
   $('br-apply').onclick = async () => {
@@ -1943,8 +1950,61 @@ async function batchRenameCall(dry) {
   }
 }
 
+/* ---------------- 左栏宽度可拖动 ---------------- */
+const RAIL_W_DEFAULT = 336;
+const RAIL_W_MIN = 240;
+const RAIL_W_MAX = 640;
+let _railW = RAIL_W_DEFAULT;
+let _railDrag = null;
+
+function _railMax() {
+  // 右边至少留 380px 放预览，窗口再小就按 60% 算
+  return Math.max(RAIL_W_MIN, Math.min(RAIL_W_MAX, window.innerWidth - 380, Math.floor(window.innerWidth * 0.6)));
+}
+
+function setRailWidth(w, persist) {
+  const v = Math.round(Math.max(RAIL_W_MIN, Math.min(_railMax(), Number(w) || RAIL_W_DEFAULT)));
+  _railW = v;
+  const lay = document.querySelector('.layout');
+  if (lay) lay.style.setProperty('--rail-w', v + 'px');
+  if (persist) { try { localStorage.setItem('xf_rail_w', String(v)); } catch (e) {} }
+  return v;
+}
+
+function initRailSplitter() {
+  const sp = $('rail-split');
+  if (!sp) return;
+  let saved = RAIL_W_DEFAULT;
+  try { saved = Number(localStorage.getItem('xf_rail_w')) || RAIL_W_DEFAULT; } catch (e) {}
+  setRailWidth(saved, false);
+  window.addEventListener('resize', () => setRailWidth(_railW, false));
+  sp.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    _railDrag = { x0: e.clientX, w0: _railW };
+    sp.classList.add('dragging');
+    document.body.classList.add('resizing');
+    try { sp.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  sp.addEventListener('pointermove', (e) => {
+    if (!_railDrag) return;
+    setRailWidth(_railDrag.w0 + (e.clientX - _railDrag.x0), false);
+  });
+  const end = () => {
+    if (!_railDrag) return;
+    _railDrag = null;
+    sp.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    setRailWidth(_railW, true);
+  };
+  sp.addEventListener('pointerup', end);
+  sp.addEventListener('pointercancel', end);
+  sp.addEventListener('dblclick', () => setRailWidth(RAIL_W_DEFAULT, true));
+}
+
 /* ---------------- 绑定 ---------------- */
 function bind() {
+  initRailSplitter();
   $('btn-add-dirs').onclick = addDirs;
   $('btn-add-files').onclick = addFiles;
   $('btn-clear-dirs').onclick = () => {

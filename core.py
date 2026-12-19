@@ -137,7 +137,7 @@ PAD_XL = 20   # 卡片内边距
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.1.0"
+APP_VERSION = "V14.1.1"
 
 AUTHOR = "旭阳"
 
@@ -1227,7 +1227,7 @@ def diagnose_gpu():
         m2 = re.search(r"driver does not support the required nvenc api version[^\r\n]*", low_all)
         if m or m2 or "nvenc api version" in low_all:
             detail = (m.group(0) if m else "") or (m2.group(0) if m2 else "")
-            hints.append("当前 ffmpeg 构建的 nvenc 要求更高的 NVIDIA 驱动（原文：%s）。旧版 ffmpeg 能用说明显卡和驱动本身没问题，是这份构建要求更高——可以更新 NVIDIA 驱动，或在界面点「重新下载 FFmpeg 组件」换装 9.0.2 后再诊断。" % (detail.strip()[:160] or "nvenc API version 不满足"))
+            hints.append("当前 ffmpeg 构建的 nvenc 要求更高的 NVIDIA 驱动（原文：%s）。不是显卡或驱动坏了，是这份构建的门槛更高：点「重新下载并覆盖 FFmpeg 组件」会自动先装新版并试编 nvenc，驱动不够时自动换用兼容旧驱动的 ffmpeg 7.1；也可以更新 NVIDIA 驱动。" % (detail.strip()[:160] or "nvenc API version 不满足"))
         if "nvcuda" in low_all or "cannot load nvcuda" in low_all:
             hints.append("ffmpeg 加载不了 nvcuda.dll：NVIDIA 驱动安装不完整、被安全软件拦截，或设备管理器里显卡被禁用。")
         if "no nvenc capable devices" in low_all or "no capable devices" in low_all or "cannot find any nvenc" in low_all:
