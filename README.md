@@ -5,7 +5,7 @@
 界面使用 WebView2（pywebview）+ 原生 HTML/CSS/JS，本地运行，数据全部保存在本机。
 
 - 开源协议：MIT（见 `LICENSE`）
-- 程序版本：`V14.0.2`
+- 程序版本：`V14.0.3`
 
 ---
 

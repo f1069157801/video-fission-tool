@@ -35,6 +35,10 @@ _stop_event = threading.Event()
 _cw_proc = None          # AI 文案中心子进程
 
 CHANGELOG = [
+    ("V14.0.3", "2026-12-19", [
+        "GPU 编码器改为「真试编一小段」自检：启动时每个候选编码器（nvenc → qsv → amf）用正式参数试编 0.2 秒，通过才用，失败的原因（驱动过旧等）写进日志；不再只看编码器列表和旧缓存",
+        "某条视频 GPU 编码失败降级 CPU 后，本次运行剩余视频直接走 CPU，不再每条都先试一遍 GPU 再失败",
+    ]),
     ("V14.0.2", "2026-12-19", [
         "FFmpeg 组件下载新增国内镜像（优先）：ffmpeg 取自清华 PyPI 的 imageio-ffmpeg（9.0.2），ffprobe 取自 npmmirror 的 @ffprobe-installer（5.1.0），两个文件下载后按写死的 sha256 校验；原来的 BtbN / GyanD / gyan.dev 源（含 gh-proxy 镜像线路）保留做后备，照样一起测速",
         "下载测速结果、每次尝试成败都写进程序日志，下载慢/失败时能看出是哪条线路慢了",

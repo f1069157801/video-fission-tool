@@ -137,7 +137,7 @@ PAD_XL = 20   # 卡片内边距
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.0.2"
+APP_VERSION = "V14.0.3"
 
 AUTHOR = "旭阳"
 
@@ -428,31 +428,68 @@ def resource_path(relative_path):
 # 工具
 # =========================================================
 
+# 三个硬件编码器在正式编码时用的参数（自检用同一套，自检通过 = 正式编码这套参数可用）
+_ENCODER_TEST_ARGS = {
+    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-b:v", "6M"],
+    "qsv":   ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", "6M"],
+    "amf":   ["-c:v", "h264_amf", "-quality", "balanced", "-b:v", "6M"],
+}
+
+
+def _probe_encoder(ffmpeg, name):
+    """用 0.2 秒黑屏试编一次，确认该硬件编码器真的能出帧。
+    返回 (是否通过, 耗时秒, 报错末尾 300 字)。
+    编码器清单里列着 h264_nvenc 只说明 ffmpeg 编进了这个模块，显卡/驱动不支持时照样会失败。"""
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.2:r=30",
+        *_ENCODER_TEST_ARGS[name],
+        "-pix_fmt", "yuv420p", "-f", "null", "-",
+    ]
+    t0 = time.time()
+    try:
+        p = subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            creationflags=_NO_WINDOW, timeout=15,
+        )
+    except Exception as e:
+        return False, time.time() - t0, str(e)
+    tail = " | ".join(
+        l.strip() for l in p.stderr.decode(errors="ignore").splitlines() if l.strip()
+    )[-300:]
+    return p.returncode == 0, time.time() - t0, tail
+
+
 def detect_gpu_encoder():
     """
-    检查 ffmpeg 编码器，结果缓存到 config.json，后续启动跳过阻塞调用。
-    实际可用性在第一次编码时验证，失败时自动回退 CPU。
+    以「实际试编一小段」的结果决定用哪个编码器，结果缓存到 config.json。
 
-    缓存规则：
-    - 缓存是 nvenc / qsv / amf：直接信任（第一次编码失败时自动降级 CPU）
-    - 缓存是 cpu 或没有缓存：只要 ffmpeg.exe 在就重新扫一遍（几十毫秒）。
-      因为 "cpu" 只可能是「当时 ffmpeg 还没装」或「上次扫描临时出异常」留下的，
-      不能让它把一台有显卡的机器永久钉在 CPU 上。
+    为什么不能只看缓存或 -encoders 列表：清单里有 h264_nvenc 只说明 ffmpeg 带了这个模块，
+    驱动版本过旧/显卡不支持时正式编码会每条都失败再降级 CPU（V14.0.0 工作机就是这样）。
+    这里每个候选都真编 0.2 秒（约 0.2~0.4 秒），通过的才用。
+
+    规则：
+    - 缓存是 nvenc / qsv / amf：先拿它试编一次，通过继续用，不通过就进入完整扫描自检。
+    - 缓存是 cpu 或没有缓存：只要 ffmpeg.exe 在就重新扫描并逐个自检。
+    - 自检顺序 nvenc → qsv → amf，全部失败才用 CPU，并把每个失败原因写进日志。
     """
     try:
-        # 优先从缓存读取（只认 GPU 编码器，不认 cpu）
-        cfg = _load_config()
-        cached = cfg.get("gpu_encoder")
-        if cached in ("nvenc", "qsv", "amf"):
-            log_info(f"[GPU] 从缓存读取：{cached}")
-            return cached
-
         ffmpeg = resource_path("ffmpeg.exe")
 
         if not os.path.exists(ffmpeg):
             log_info(f"[GPU] ffmpeg.exe 不存在：{ffmpeg}")
             # 开源版首次启动时 ffmpeg 还没下载，这里不写缓存，下载补齐后 refresh_tools_status 会重新检测
             return "cpu"
+
+        failed = set()
+        cached = _load_config().get("gpu_encoder")
+        if cached in ("nvenc", "qsv", "amf"):
+            ok, cost, err = _probe_encoder(ffmpeg, cached)
+            if ok:
+                log_info(f"[GPU] 缓存 {cached} 自检通过（{cost:.2f}s），继续使用")
+                return cached
+            failed.add(cached)
+            log_info(f"[GPU] 缓存 {cached} 自检失败（{cost:.2f}s）：{err}")
 
         out = _check_output(
             [ffmpeg, "-encoders"], stderr=subprocess.STDOUT
@@ -464,25 +501,27 @@ def detect_gpu_encoder():
 
         log_info(f"[GPU] 编码器扫描：nvenc={has_nvenc}  qsv={has_qsv}  amf={has_amf}")
 
-        if has_nvenc:
-            log_info("[GPU] 选择 NVENC，实际可用性在首次编码时验证")
-            _save_gpu_cache("nvenc")
-            return "nvenc"
-        if has_qsv:
-            log_info("[GPU] 选择 QSV")
-            _save_gpu_cache("qsv")
-            return "qsv"
-        if has_amf:
-            log_info("[GPU] 选择 AMF")
-            _save_gpu_cache("amf")
-            return "amf"
+        candidates = [
+            n for n, ok in (("nvenc", has_nvenc), ("qsv", has_qsv), ("amf", has_amf))
+            if ok and n not in failed
+        ]
+        for name in candidates:
+            ok, cost, err = _probe_encoder(ffmpeg, name)
+            if ok:
+                log_info(f"[GPU] 自检通过：{name}（{cost:.2f}s），选用 {name}")
+                _save_gpu_cache(name)
+                return name
+            log_info(f"[GPU] 自检失败：{name}（{cost:.2f}s）：{err}")
 
-        log_info("[GPU] 无 GPU 编码器，使用 CPU")
+        if not candidates and not failed:
+            log_info("[GPU] ffmpeg 未包含硬件编码器，使用 CPU")
+        else:
+            log_info("[GPU] 硬件编码器自检均未通过，使用 CPU（显卡驱动可能过旧或显卡不支持，原因见上面的自检失败行）")
         _save_gpu_cache("cpu")
         return "cpu"
 
     except Exception as e:
-        # 扫描临时出异常（被杀软拦、文件占用等）：本次先用 CPU，但不写缓存，下次启动还会重试
+        # 检测临时出异常（被杀软拦、文件占用等）：本次先用 CPU，但不写缓存，下次启动还会重试
         log_info(f"[GPU] 检测异常（不写缓存，下次启动重试）：{e}")
         return "cpu"
 
@@ -2543,6 +2582,7 @@ def process_video(paths, out, mode, res, fps,
                   enable_crop=False,
                   enable_bgm=False,
                   stop_event=None):
+    global GPU_MODE
 
     # 创建临时文件列表
     txt = os.path.join(TEMP_DIR, f"tmp_{uuid.uuid4().hex}.txt")
@@ -2763,6 +2803,9 @@ def process_video(paths, out, mode, res, fps,
                     l.strip() for l in stderr_text.splitlines() if l.strip())[-400:]
                 log_info(f"[GPU] GPU 编码报错：{_gpu_err_tail}")
                 ui_log("编码器：CPU (libx264) — GPU 不可用已自动切换")
+                # 本次运行后续视频直接用 CPU，不再逐条重试 GPU（每条都白等一次失败）
+                GPU_MODE = "cpu"
+                log_info("[GPU] 本次运行剩余任务改用 CPU 编码，不再重试 GPU")
                 returncode, stderr_text = _run_ffmpeg(_build_cpu_cmd())
 
         if returncode != 0:
