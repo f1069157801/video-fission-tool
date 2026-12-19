@@ -16,14 +16,22 @@ let PREVIEW_PENDING = false;
 let PV_TOKEN = 0;
 let _pvKey = '';           // 影响拼接预览的配置快照（仅拼接方式 + 数量）
 let _pvDirty = false;      // 配置变了、新预览还没回来
-const PV_KEYS = ['count', 'mode', 'min', 'max', 'seg', 'formula_type', 'type_limit', 'opener_only'];
+const PV_KEYS = ['count', 'mode', 'min', 'max', 'seg', 'formula_type', 'type_limit', 'opener_only',
+  'dedup_by_project', 'profile_id'];
 function previewKey(cfg) {
-  return JSON.stringify(PV_KEYS.map((k) => cfg[k]).concat([cfg.custom_formula || []]));
+  // profile_id 只在「去重只算同一项目」打开时才影响排布，平时切换档案下拉不该触发重排
+  return JSON.stringify(PV_KEYS.map((k) => (k === 'profile_id'
+    ? (cfg.dedup_by_project ? (cfg.profile_id || '') : '')
+    : cfg[k])).concat([cfg.custom_formula || []]));
 }
 let ITEM_STATE = {};       // 行号 → pending|run|ok|fail|stop
 let DONE_N = 0;
 let THEME = 'dark';
 let LOG_OPEN = true;
+let ARCHIVES = { projects: [], last_active: '' };   // 项目档案列表（data/projects.json）
+let ARCH_SEL = '';         // 当前选中的档案 id
+let PRECHECK = null;       // 最近一次生成前检查结果 {date_fix, sources, warnings, out}
+let _dlgCancel = null;     // 弹窗被关掉（X / 遮罩）时调用的回调，让等待中的 Promise 结束
 
 /* 类型 → 颜色（片段色块） */
 const TYPE_COLOR = {
@@ -200,6 +208,7 @@ const handlers = {
     renderAnalyze(d || {});
     if (ANALYZE && !ANALYZE.empty) requestPreview();
     else _pvDirty = false;
+    refreshPrecheckQuiet();
   },
   item: (d) => handleItem(d),
   done: () => {
@@ -237,6 +246,7 @@ async function init() {
 
     initTooltip();
     applyCfg(data.cfg || {});
+    setArchives(data.projects || { projects: [], last_active: '' });
     renderCustom();
     _pvKey = previewKey(collectCfg());
     renderDirs();
@@ -282,6 +292,7 @@ function applyCfg(c) {
 
   setRadio('naming', c.naming_mode || 'default');
   $('name-with-type').checked = !!c.name_with_type;
+  $('dedup-by-project').checked = !!c.dedup_by_project;
   syncNaming();
 }
 
@@ -317,6 +328,8 @@ function collectCfg() {
     opener_only: $('opener-only').checked,
     naming_mode: getRadio('naming') || 'default',
     name_with_type: $('name-with-type').checked,
+    dedup_by_project: $('dedup-by-project').checked,
+    profile_id: currentArchiveId(),
   };
 }
 
@@ -942,9 +955,38 @@ function buildRulePreview(cfg) {
   return lines.join('\n');
 }
 
+function preWarnHtml() {
+  if (!PRECHECK || !PRECHECK.warnings || !PRECHECK.warnings.length) return '';
+  const items = PRECHECK.warnings.map((w) => `<div class="pre-warn-item">${esc(w.text)}</div>`).join('');
+  return `<div class="pre-warn"><div class="pre-warn-title">⚠ 生成前检查提醒（${PRECHECK.warnings.length} 条，请先看一眼再生成）</div>${items}</div>`;
+}
+
+function preSourcesHtml() {
+  if (!PRECHECK) return '';
+  const src = PRECHECK.sources || [];
+  if (!src.length) return '';
+  const rows = src.map((s) => {
+    const tags = (s.tags || []).map((a) => `<span class="src-tag">${esc(a[0])} <i>${a[1]}</i></span>`).join('') || '<span class="mut">文件名/文件夹里没出现项目词</span>';
+    return `<div class="pre-src-row"><span class="pre-src-path" title="${esc(s.path)}">${esc(s.path)}</span><span class="pre-src-cnt">${s.exists ? s.count + ' 个文件' : '路径不存在'}</span><span class="pre-src-tags">${tags}</span></div>`;
+  }).join('');
+  return `<div class="pre-src"><div class="pre-sec-title">素材来源</div>${rows}</div>`;
+}
+
 function showConfirm(cfg) {
   const d = ANALYZE;
-  let html = `<div class="confirm-rules">${buildRulePreview(cfg)}</div>`;
+  const pre = PRECHECK;
+  const outDir = (pre && pre.out && pre.out.dir) || cfg.output || '';
+  const autoDir = !!(pre && pre.out && pre.out.auto_dir);
+  const arch = pre && pre.archive ? pre.archive : null;
+  const first = (PREVIEW && PREVIEW.combos && PREVIEW.combos[0] && PREVIEW.combos[0].name) || '';
+  let html = preWarnHtml();
+  html += `<div class="confirm-out">
+      <div><span class="k">输出目录</span><b title="${esc(outDir)}">${esc(outDir || '（未设置）')}</b>${autoDir ? '<span class="tag">档案自动生成</span>' : ''}</div>
+      <div><span class="k">项目名称</span><b>${esc(cfg.project || '（空）')}</b>${arch ? `<span class="tag">档案：${esc(arch.name)}</span>` : '<span class="tag warn">未建档</span>'}</div>
+      <div><span class="k">生成条数</span><b>${cfg.count}</b> 条${first ? `<span class="k" style="margin-left:14px">示例文件名</span><b>${esc(first)}</b>` : ''}</div>
+    </div>`;
+  html += preSourcesHtml();
+  html += `<div class="confirm-rules">${buildRulePreview(cfg)}</div>`;
 
   if (d && !d.empty && !d.error) {
     const good = d.est >= cfg.count;
@@ -964,9 +1006,10 @@ function showConfirm(cfg) {
     html += `<div class="hint" style="margin-top:8px">将按右侧「本次拼接预览」里排好的 ${PREVIEW.total} 条方案出片。</div>`;
   }
 
+  const hasWarn = !!(pre && pre.warnings && pre.warnings.length);
   html += `<div class="dlg-actions">
     <button id="cf-cancel">取消</button>
-    <button id="cf-go" class="primary">确认生成</button>
+    <button id="cf-go" class="primary">${hasWarn ? '已知晓提醒，确认生成' : '确认生成'}</button>
   </div>`;
   openDialog('生成确认', html, 'info', true);
   $('cf-cancel').onclick = closeDialog;
@@ -978,12 +1021,28 @@ function showConfirm(cfg) {
 
 async function startGen() {
   if (RUNNING) return;
-  const cfg = collectCfg();
+  let cfg = collectCfg();
   if (!DIRS.length) { toast('请先添加素材目录', 'warn'); return; }
   if (!cfg.output) { toast('请先选择输出目录', 'warn'); return; }
   if (cfg.mode === 'formula' && cfg.formula_type === 'CUSTOM' && !CUSTOM.length) {
     toast('自定义公式还没有结构段，请先添加至少一段', 'warn');
     return;
+  }
+  // 生成前检查（日期 / 素材来源 / 输出目录）
+  const pre = await runPrecheck(cfg);
+  PRECHECK = (pre && pre.ok && !pre.error) ? pre : null;
+  renderPrecheckLine();
+  if (PRECHECK && PRECHECK.date_fix) {
+    const choice = await askDateFix(PRECHECK.date_fix);
+    if (!choice) return;
+    if (choice === 'fix') {
+      $('project').value = PRECHECK.date_fix.fixed;
+      cfg = collectCfg();
+      PRECHECK.project = cfg.project;
+      PRECHECK.date_fix = null;
+      scheduleSave();
+      refreshPrecheckQuiet();
+    }
   }
   showConfirm(cfg);
 }
@@ -1025,6 +1084,7 @@ async function stopGen() {
 
 /* ---------------- 弹窗 ---------------- */
 function openDialog(title, html, level = 'info', wide = false) {
+  if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
   $('dialog-title').textContent = title || '提示';
   $('dialog-body').innerHTML = html;
   $('overlay').classList.remove('hidden');
@@ -1036,6 +1096,18 @@ function openDialog(title, html, level = 'info', wide = false) {
 function closeDialog() {
   $('overlay').classList.add('hidden');
   $('dialog').classList.add('hidden');
+  if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
+}
+
+/* 通用确认弹窗：返回 true / null */
+function askDialog(title, text, okLabel = '确定', level = 'warning') {
+  return new Promise((resolve) => {
+    openDialog(title, `<div style="white-space:pre-wrap">${esc(text)}</div>
+      <div class="dlg-actions"><button id="ask-cancel">取消</button><button id="ask-ok" class="primary">${esc(okLabel)}</button></div>`, level);
+    $('ask-cancel').onclick = () => { _dlgCancel = null; closeDialog(); resolve(null); };
+    $('ask-ok').onclick = () => { _dlgCancel = null; closeDialog(); resolve(true); };
+    _dlgCancel = () => resolve(null);
+  });
 }
 
 async function openChangelog() {
@@ -1050,11 +1122,15 @@ async function openChangelog() {
 }
 
 let HIS_TAB = 'summary';
+let HIS_FILTER = '';    // 历史按项目筛选：空=全部，否则是档案 id
 
-async function openHistory() {
-  const data = (await W().get_history()) || { total: 0, summary: null, rows: [] };
+async function openHistory(pid) {
+  if (typeof pid === 'string') HIS_FILTER = pid;
+  else HIS_TAB = 'summary';
+  let data = null;
+  try { data = await W().get_history(HIS_FILTER || ''); } catch (e) { data = null; }
+  data = data || { total: 0, total_all: 0, summary: null, rows: [], projects: [], filter: HIS_FILTER };
   window.__his = data;
-  HIS_TAB = 'summary';
   renderHistoryDialog();
 }
 
@@ -1105,7 +1181,10 @@ function hisDetailHtml(rows, total) {
     const ts = r.ts || '';
     if (ts) {
       const segT = r.seg_types ? ` <span class="mut">${esc(r.seg_types)}</span>` : '';
-      out.push(`<div class="his-row"><span class="seq">第${seq}条</span><span class="ts">${esc(ts.slice(0, 19))}</span><span class="proj">「${esc(r.project || '—')}」</span><span class="mut">${esc(r.stitch || '—')}/${esc(r.fmt || '—')}</span><span class="segs">${esc(r.segs ?? '')} 段</span>${segT}</div>`);
+      const rg = (typeof r.rid === 'number' && (r.ids || []).length)
+        ? ` <button class="his-regen small ghost" data-rid="${r.rid}" data-tip="把这条记录的素材组合原样放回「本次拼接预览」，确认后点开始生成就照这一组出片（新成片照常记入历史）">按这条再生成</button>`
+        : '';
+      out.push(`<div class="his-row"><span class="seq">第${seq}条</span><span class="ts">${esc(ts.slice(0, 19))}</span><span class="proj">「${esc(r.project || '—')}」</span><span class="mut">${esc(r.stitch || '—')}/${esc(r.fmt || '—')}</span><span class="segs">${esc(r.segs ?? '')} 段</span>${segT}${rg}</div>`);
     } else {
       out.push(`<div class="his-row"><span class="seq">第${seq}条</span><span class="segs">${esc(r.segs ?? '')} 段</span><span class="mut">（旧记录）</span></div>`);
     }
@@ -1117,14 +1196,20 @@ function hisDetailHtml(rows, total) {
 }
 
 function renderHistoryDialog() {
-  const data = window.__his || { total: 0, summary: null, rows: [] };
+  const data = window.__his || { total: 0, total_all: 0, summary: null, rows: [], projects: [], filter: '' };
   const body = HIS_TAB === 'summary'
     ? hisSummaryHtml(data.summary)
     : hisDetailHtml(data.rows || [], data.total);
+  const opts = ['<option value="">全部项目</option>'].concat((data.projects || []).map((p) =>
+    `<option value="${esc(p.id)}" ${p.id === data.filter ? 'selected' : ''}>${esc(p.name)}</option>`)).join('');
+  const cntTxt = data.filter
+    ? `筛选后 ${data.total} 条（全部 ${data.total_all} 条）${data.filter_name ? ' · 项目「' + esc(data.filter_name) + '」' : ''}`
+    : `共 ${data.total} 条`;
   const html = `
     <div class="his-top">
-      <span class="hint">历史记录 共 ${data.total} 条</span>
-      <button id="btn-clear-history" class="small" data-tip="清空全部历史记录（会影响组合去重）" ${data.total ? '' : 'disabled'}>清空历史</button>
+      <span class="hint">历史记录 ${cntTxt}</span>
+      <span class="his-filter"><span class="hint">按项目看：</span><select id="his-filter" data-tip="只统计某个项目的生成记录。旧记录按项目名称对上档案；新记录套用档案生成时会记下档案编号">${opts}</select></span>
+      <button id="btn-clear-history" class="small" data-tip="清空全部历史记录（会影响组合去重）" ${data.total_all ? '' : 'disabled'}>清空历史</button>
     </div>
     <div class="his-tabs">
       <button class="his-tab ${HIS_TAB === 'summary' ? 'active' : ''}" data-tab="summary">📊 汇总</button>
@@ -1135,8 +1220,37 @@ function renderHistoryDialog() {
   document.querySelectorAll('.his-tab').forEach((b) => {
     b.onclick = () => { HIS_TAB = b.dataset.tab; renderHistoryDialog(); };
   });
+  const fsel = $('his-filter');
+  if (fsel) fsel.onchange = () => openHistory(fsel.value);
   const btn = $('btn-clear-history');
-  if (btn && data.total) btn.onclick = confirmClearHistory;
+  if (btn && data.total_all) btn.onclick = confirmClearHistory;
+  document.querySelectorAll('.his-regen').forEach((b) => {
+    b.onclick = () => regenerateFromHistory(Number(b.dataset.rid));
+  });
+}
+
+async function regenerateFromHistory(rid) {
+  let r = null;
+  try { r = await W().regenerate_from_history(rid, collectCfg()); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!r || !r.ok) {
+    openDialog('按这条记录再生成', `<div style="white-space:pre-wrap">${esc((r && r.error) || '操作失败')}</div>
+      <div class="dlg-actions"><button id="rg-close">关闭</button></div>`, 'warning');
+    $('rg-close').onclick = closeDialog;
+    return;
+  }
+  closeDialog();
+  PV_TOKEN++;
+  PREVIEW_PENDING = false;
+  PREVIEW = r;
+  _pvDirty = false;
+  _pvKey = previewKey(collectCfg());
+  DONE_N = 0; ITEM_STATE = {};
+  $('pg-done').textContent = '0';
+  $('foot-done').textContent = '0';
+  renderStrip();
+  const rec = r.record || {};
+  toast(`已把 ${rec.ts || '这条'}「${rec.project || '—'}」的 ${r.total} 条组合放回预览，点「开始生成」就照这一组出片`);
+  try { $('strip-wrap').scrollIntoView({ block: 'start' }); } catch (e) {}
 }
 
 function confirmClearHistory() {
@@ -1463,6 +1577,372 @@ async function openCopywriting() {
   }
 }
 
+/* ---------------- 项目档案 ---------------- */
+function archiveById(id) {
+  return (ARCHIVES.projects || []).find((a) => a.id === id) || null;
+}
+function currentArchiveId() {
+  const a = archiveById(ARCH_SEL);
+  return a ? a.id : '';
+}
+function setArchives(list) {
+  if (list && Array.isArray(list.projects)) ARCHIVES = list;
+  if (!ARCHIVES.projects) ARCHIVES.projects = [];
+  if (ARCH_SEL && !archiveById(ARCH_SEL)) ARCH_SEL = '';
+  if (!ARCH_SEL && ARCHIVES.last_active && archiveById(ARCHIVES.last_active)) ARCH_SEL = ARCHIVES.last_active;
+  renderArchiveBar();
+}
+function renderArchiveBar() {
+  const sel = $('arch-select');
+  if (!sel) return;
+  const list = ARCHIVES.projects || [];
+  const cur = ARCH_SEL;
+  sel.innerHTML = '<option value="">— 不使用档案 —</option>' + list.map((a) =>
+    `<option value="${esc(a.id)}" ${a.id === cur ? 'selected' : ''}>${esc(a.name)}${a.kind ? ' · ' + esc(a.kind) : ''}</option>`).join('');
+  sel.value = cur || '';
+  const a = archiveById(cur);
+  $('arch-meta').textContent = a ? `共 ${list.length} 个` : (list.length ? `${list.length} 个档案` : '');
+  $('btn-arch-del').classList.toggle('hidden', !a);
+  $('btn-arch-edit').disabled = !a;
+  const info = $('arch-info');
+  if (!a) {
+    info.innerHTML = list.length
+      ? '<span class="arch-line">选一个档案后点「套用」，就能带回它的素材目录、项目名、输出目录和各项设置。</span>'
+      : '<span class="arch-line">还没有档案。点「新建」把当前素材目录和设置存成一个项目档案，之后一键套用。</span>';
+  } else {
+    const parts = [];
+    if (a.name_template) parts.push('名称模板：' + a.name_template);
+    if (a.aliases && a.aliases.length) parts.push('别名：' + a.aliases.join('、'));
+    parts.push(`素材目录：${(a.input_dirs || []).length} 个`);
+    if (a.auto_dir && a.auto_output) parts.push('自动输出目录：' + a.auto_output);
+    else if (a.auto_dir) parts.push('自动建目录：已开，但还缺输出根目录 / 项目文件夹');
+    else parts.push('自动建目录：关（套用用档案里存的固定输出目录）');
+    info.innerHTML = parts.map((t) => `<span class="arch-line">${esc(t)}</span>`).join('');
+  }
+  const ad = $('auto-dir-info');
+  if (ad) {
+    ad.textContent = (a && a.auto_dir && a.auto_output)
+      ? `当前档案开着自动建目录：套用 / 保存后输出目录会自动变成 ${a.auto_output}（之后仍可手动改）`
+      : '';
+  }
+  refreshPrecheckQuiet();
+}
+
+async function applyArchive(id) {
+  if (!id) { toast('先选一个档案', 'warn'); return false; }
+  let r = null;
+  try { r = await W().apply_archive(id); } catch (e) { r = { ok: false, message: String(e) }; }
+  if (!r || !r.ok) { toast((r && r.message) || '套用档案失败', 'warn'); return false; }
+  const res = r.result || {};
+  const c = res.cfg || {};
+  const cur = collectCfg();
+  const pick = (k) => (c[k] === undefined || c[k] === null) ? cur[k] : c[k];
+  DIRS = Array.isArray(r.dirs) ? r.dirs.slice() : [];
+  DIRSINFO = {};
+  applyCfg({
+    output: (c.output !== undefined && c.output !== null) ? c.output : (res.output || cur.output),
+    project: res.project || c.project || cur.project,
+    count: pick('count'), mode: pick('mode'), min: pick('min'), max: pick('max'), seg: pick('seg'),
+    format: pick('format'), res: pick('res'), fps: pick('fps'), formula_type: pick('formula_type'),
+    enable_speed: pick('enable_speed'), enable_crop: pick('enable_crop'), enable_bgm: pick('enable_bgm'),
+    type_limit: pick('type_limit'), opener_only: pick('opener_only'),
+    naming_mode: pick('naming_mode'), name_with_type: pick('name_with_type'),
+    dedup_by_project: cur.dedup_by_project,
+  });
+  ARCH_SEL = id;
+  setArchives(r.list);
+  renderDirs();
+  refreshDirs();
+  syncModePanels();
+  syncNaming();
+  syncFormulaDesc();
+  syncHeaders();
+  PREVIEW = null; PREVIEW_PENDING = false; _pvDirty = false; PV_TOKEN++;
+  _pvKey = previewKey(collectCfg());
+  scheduleSave();
+  if (DIRS.length) scan(true);
+  else { resetStats(); renderStrip(); }
+  toast('已套用档案「' + ((archiveById(id) || {}).name || '') + '」：素材目录 ' + DIRS.length + ' 个，输出目录 ' + (c.output || res.output || '—'));
+  return true;
+}
+
+async function saveCurrentToArchive() {
+  if (!ARCH_SEL) { openArchiveEditor(null); return; }
+  const a = archiveById(ARCH_SEL);
+  const payload = {
+    cfg: collectCfg(),
+    input_dirs: DIRS.slice(),
+    output_dir_saved: $('out-dir').value.trim(),
+  };
+  let r = null;
+  try { r = await W().save_archive(payload, ARCH_SEL); } catch (e) { r = { ok: false, message: String(e) }; }
+  if (!r || !r.ok) { toast((r && r.message) || '保存失败', 'warn'); return; }
+  setArchives(r.list);
+  toast(`已把当前设置和 ${DIRS.length} 个素材目录存进档案「${(a && a.name) || ''}」`);
+  await applyArchive(ARCH_SEL);
+}
+
+function openArchiveEditor(pid) {
+  const a = pid ? archiveById(pid) : null;
+  const v = (k, d) => (a && a[k] !== undefined && a[k] !== null) ? a[k] : d;
+  const DEFAULT_TPL = '{周期}\\{日期}\\{类型}';
+  const html = `
+    <div class="arch-form">
+      <div class="field"><label>档案名（必填）</label>
+        <input id="af-name" value="${esc(v('name', ''))}" placeholder="例：徐福记 / 湿旡踪 / 三宝礼盒" spellcheck="false"></div>
+      <div class="field"><label>别名（同一个项目在素材原名里出现过的其他叫法，用逗号隔开）</label>
+        <input id="af-aliases" value="${esc((v('aliases', []) || []).join('，'))}" placeholder="例：湿无踪，湿旡踪；或 猴头菇，二猴" spellcheck="false"></div>
+      <div class="field"><label>项目名称模板（写进成片文件名的那段；{日期} 以后自动变成当天日期）</label>
+        <input id="af-tpl" value="${esc(v('name_template', ''))}" placeholder="留空＝按当前「项目名称」自动生成，今天的日期写成 {日期}" spellcheck="false"></div>
+      <div class="grid-2">
+        <div class="field"><label>档案类型（填进自动目录的 {类型}）</label>
+          <select id="af-kind"><option value="裂变" ${v('kind', '裂变') === '裂变' ? 'selected' : ''}>裂变</option><option value="种草" ${v('kind', '') === '种草' ? 'selected' : ''}>种草</option></select></div>
+        <div class="field"><label>&nbsp;</label>
+          <label class="check" data-tip="勾上：套用 / 保存档案时按下面规则自动算出输出目录。不勾：套用档案时用档案里存的固定输出目录（就是保存时界面上的输出目录）。"><input type="checkbox" id="af-auto" ${v('auto_dir', false) ? 'checked' : ''}> 自动建目录</label></div>
+      </div>
+      <div class="field"><label>输出根目录（自动建目录的起点）</label>
+        <div class="row-inline"><input id="af-root" value="${esc(v('output_root', ''))}" placeholder="例：D://成片//运营二部成片管理" spellcheck="false"><button id="af-pick-root" class="small">选择</button></div></div>
+      <div class="field"><label>项目文件夹（可写多级；项目就放在根目录下时留空）</label>
+        <input id="af-folder" value="${esc(v('output_folder', ''))}" placeholder="例：1.湿无踪　或　2026年货节\\3.高端三宝" spellcheck="false"></div>
+      <div class="field"><label>目录模板（占位：{周期}=本周一~今天，{日期}=今天，{类型}=上面的档案类型）</label>
+        <input id="af-dirtpl" value="${esc(v('dir_template', DEFAULT_TPL))}" spellcheck="false"></div>
+      <div class="hint">自动目录拼法：输出根目录 \\ 项目文件夹 \\ 按模板展开。例：D://成片//运营二部成片管理//1.湿无踪//12.14-12.20//12.20//裂变（周一只显示一个日期）。</div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="af-save-dirs" ${a ? '' : 'checked'}> 把当前界面的 ${DIRS.length} 个素材目录记进档案</label>
+        <label class="check"><input type="checkbox" id="af-save-cfg" ${a ? '' : 'checked'}> 把当前界面设置（条数 / 拼接方式 / 命名 / 分辨率等）记进档案</label>
+      </div>
+      <div class="hint">${a ? '不勾上面的选项就只改档案的登记信息，不影响已经记下的素材目录和设置。' : '别名用来认素材：素材原名里的作者标签命中档案名或别名，就认为这条素材属于这个项目。'}</div>
+    </div>
+    <div class="dlg-actions">
+      <button id="af-cancel">取消</button>
+      <button id="af-save">${a ? '保存' : '保存档案'}</button>
+      <button id="af-save-apply" class="primary">保存并套用</button>
+    </div>`;
+  openDialog(a ? ('编辑档案：' + (a.name || '')) : '新建项目档案', html, 'info', true);
+  $('af-pick-root').onclick = async () => {
+    const p = await W().pick_output();
+    if (p) $('af-root').value = p;
+  };
+  $('af-cancel').onclick = closeDialog;
+  const doSave = async (apply) => {
+    const payload = {
+      name: $('af-name').value.trim(),
+      aliases: $('af-aliases').value,
+      name_template: $('af-tpl').value.trim(),
+      kind: $('af-kind').value,
+      auto_dir: $('af-auto').checked,
+      output_root: $('af-root').value.trim(),
+      output_folder: $('af-folder').value.trim(),
+      dir_template: $('af-dirtpl').value.trim(),
+    };
+    if (!payload.name) { toast('档案名不能为空', 'warn'); return; }
+    if ($('af-save-dirs').checked) payload.input_dirs = DIRS.slice();
+    if ($('af-save-cfg').checked) {
+      payload.cfg = collectCfg();
+      payload.output_dir_saved = $('out-dir').value.trim();
+    }
+    let r = null;
+    try { r = await W().save_archive(payload, pid || null); } catch (e) { r = { ok: false, message: String(e) }; }
+    if (!r || !r.ok) { toast((r && r.message) || '保存失败', 'warn'); return; }
+    const newId = (r.archive && r.archive.id) || ARCH_SEL;
+    ARCH_SEL = newId;
+    setArchives(r.list);
+    closeDialog();
+    toast('已保存档案「' + ((r.archive && r.archive.name) || payload.name) + '」');
+    if (apply) await applyArchive(newId);
+    else if (!pid) renderArchiveBar();
+  };
+  $('af-save').onclick = () => doSave(false);
+  $('af-save-apply').onclick = () => doSave(true);
+}
+
+/* ---------------- 生成前检查（日期 / 素材来源） ---------------- */
+let _preTimer = null;
+async function runPrecheck(cfg) {
+  try { return await W().precheck(cfg, DIRS, currentArchiveId()); }
+  catch (e) { return { ok: false, warnings: [], sources: [], date_fix: null }; }
+}
+function refreshPrecheckQuiet() {
+  clearTimeout(_preTimer);
+  _preTimer = setTimeout(async () => {
+    if (RUNNING) return;
+    if (!DIRS.length) { PRECHECK = null; renderPrecheckLine(); return; }
+    const p = await runPrecheck(collectCfg());
+    PRECHECK = (p && p.ok && !p.error) ? p : null;
+    renderPrecheckLine();
+  }, 400);
+}
+function renderPrecheckLine() {
+  const el = $('src-summary');
+  if (!el) return;
+  if (!PRECHECK || !DIRS.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  el.classList.remove('hidden');
+  const parts = [];
+  const src = PRECHECK.sources || [];
+  if (src.length) {
+    parts.push('<span class="src-k">素材来源</span>' + src.map((s) => {
+      const tags = (s.tags || []).slice(0, 3).map((a) => esc(a[0]) + ' ' + a[1]).join('、');
+      return `<span class="src-item" title="${esc(s.path)}">${esc(baseName(s.path))} ${s.exists ? s.count + ' 个' : '路径不存在'}${tags ? '（' + tags + '）' : ''}</span>`;
+    }).join(' '));
+  }
+  const bits = [];
+  (PRECHECK.warnings || []).forEach((w) => {
+    let t = '素材来源需要确认';
+    if (w.kind === 'source_outside') t = '素材目录不在档案里';
+    else if (w.kind === 'source_foreign') t = '发现别的项目的素材';
+    else if (w.kind === 'source_unknown') t = '素材标签不在档案里';
+    if (!bits.includes(t)) bits.push(t);
+  });
+  if (PRECHECK.date_fix) bits.unshift(`项目名称里的 ${PRECHECK.date_fix.found} 不是今天（${PRECHECK.date_fix.today}）`);
+  if (bits.length) parts.push('<span class="src-warn">⚠ ' + esc(bits.join('；')) + '，点「开始生成」会列明细</span>');
+  el.innerHTML = parts.join(' ');
+}
+
+async function askDateFix(df) {
+  return new Promise((resolve) => {
+    const html = `<div class="pre-warn">
+        <div class="pre-warn-title">项目名称里的日期不是今天</div>
+        <div class="pre-warn-item">名称里写的是「${esc(df.found)}」，今天是 ${esc(df.today)}。不改的话成片文件名会带着旧日期（就可能是上次贴错日期的那种情况）。</div>
+        <div class="pre-warn-item ok">改成今天后：<b>${esc(df.fixed)}</b></div>
+      </div>
+      <div class="dlg-actions">
+        <button id="df-cancel">取消</button>
+        <button id="df-keep">不改，继续</button>
+        <button id="df-fix" class="primary">改成 ${esc(df.today)} 并继续</button>
+      </div>`;
+    openDialog('生成前检查', html, 'warning');
+    const done = (v) => { _dlgCancel = null; closeDialog(); resolve(v); };
+    $('df-cancel').onclick = () => done(null);
+    $('df-keep').onclick = () => done('keep');
+    $('df-fix').onclick = () => done('fix');
+    _dlgCancel = () => resolve(null);
+  });
+}
+
+/* ---------------- GPU 诊断 ---------------- */
+async function openGpuDiag() {
+  openDialog('GPU 诊断', '<div class="hint">正在逐个用详细日志试编 nvenc / qsv / amf，并读取 ffmpeg 版本和显卡驱动，大约要几秒…</div>', 'info', true);
+  let r = null;
+  try { r = await W().diagnose_gpu(); } catch (e) { r = { ok: false, report: String(e), hints: [], file: '' }; }
+  const body = $('dialog-body');
+  if (!body || $('dialog-title').textContent !== 'GPU 诊断') return;
+  const html = `
+    <div class="gpu-hints">${((r && r.hints) || []).map((h) => `<div class="gpu-hint">${esc(h)}</div>`).join('') || '<div class="gpu-hint">没有给出判断提示，看下面的报告原文</div>'}</div>
+    <pre class="gpu-report">${esc((r && r.report) || '')}</pre>
+    <div class="hint">${r && r.file ? '完整报告已保存：' + esc(r.file) : '报告没有保存到文件'}${r && r.encoder ? ' · 当前编码器：' + esc(r.encoder) : ''}。把这份报告发给作者即可定位原因。</div>
+    <div class="dlg-actions">
+      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（优先国内镜像 9.0.2，下载前自动测速；下载进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
+      <button id="gpu-recheck" class="ghost" data-tip="不清缓存重新跑一次编码器试编，看现在能不能用 GPU">重新检测编码器</button>
+      <button id="gpu-dir" class="ghost">打开数据目录</button>
+      <button id="gpu-close">关闭</button>
+    </div>`;
+  body.innerHTML = html;
+  $('gpu-close').onclick = closeDialog;
+  $('gpu-dir').onclick = () => W().open_data_dir();
+  $('gpu-recheck').onclick = async () => {
+    let x = null;
+    try { x = await W().recheck_tools(); } catch (e) { x = { ok: false, message: String(e) }; }
+    if (x && x.ok) { renderEncoder(x.encoder); toast('重新检测完成，当前编码器：' + x.encoder); }
+    else toast((x && (x.message || ('缺少组件：' + (x.missing || []).join('、')))) || '重新检测失败', 'warn');
+  };
+  $('gpu-redl').onclick = () => {
+    closeDialog();
+    TOOLS_BUSY = false;
+    TOOLS_OK = false;
+    $('tools-overlay').classList.remove('hidden');
+    $('tools-title').textContent = '正在重新下载视频处理组件';
+    $('tools-error').classList.add('hidden');
+    $('tools-progress').classList.add('hidden');
+    startToolsDownload();
+  };
+}
+
+/* ---------------- 批量改名 ---------------- */
+let _brArmed = null;
+function openBatchRename() {
+  const defFolder = ($('out-dir') && $('out-dir').value.trim()) || '';
+  const today = (APP && APP.app && APP.app.today) || '今天';
+  const html = `
+    <div class="field"><label>要改名的文件夹（只处理这个文件夹第一层的视频文件，不进子文件夹）</label>
+      <div class="row-inline"><input id="br-folder" value="${esc(defFolder)}" placeholder="例：D://成片//12.17" spellcheck="false"><button id="br-pick" class="small">选择</button></div></div>
+    <div class="field"><label>改法</label>
+      <div class="radios radios-col">
+        <label class="check"><input type="radio" name="br-mode" value="date" checked> 把文件名里的日期改成今天（${esc(today)}；认得 12.17 / 12-17 / 12月17日 / 20261217 这些写法，保持原来的写法）</label>
+        <label class="check"><input type="radio" name="br-mode" value="text"> 替换文字：
+          <input id="br-find" class="br-in" placeholder="原名里的文字" spellcheck="false"> → <input id="br-replace" class="br-in" placeholder="换成什么" spellcheck="false"></label>
+      </div></div>
+    <div class="hint">新名字和文件夹里已有文件重名的，会自动跳过并标出原因，不会覆盖任何文件。先点「预览会怎么改」核对清单，再执行。</div>
+    <div id="br-result" class="br-result"></div>
+    <div class="dlg-actions">
+      <button id="br-preview">预览会怎么改</button>
+      <button id="br-apply" class="primary" disabled>执行改名</button>
+      <button id="br-close">关闭</button>
+    </div>`;
+  openDialog('批量改名', html, 'info', true);
+  const disarm = () => {
+    if (_brArmed) { clearTimeout(_brArmed); _brArmed = null; }
+    const b = $('br-apply');
+    if (b) { b.classList.remove('danger'); b.classList.add('primary'); b.textContent = '执行改名'; }
+  };
+  $('br-close').onclick = () => { disarm(); closeDialog(); };
+  $('br-pick').onclick = async () => {
+    const p = await W().pick_output();
+    if (p) { $('br-folder').value = p; disarm(); $('br-apply').disabled = true; $('br-result').innerHTML = ''; }
+  };
+  document.querySelectorAll('input[name="br-mode"]').forEach((r) => {
+    r.onchange = () => { disarm(); $('br-apply').disabled = true; $('br-result').innerHTML = ''; };
+  });
+  $('br-preview').onclick = async () => { disarm(); await batchRenameCall(true); };
+  $('br-apply').onclick = async () => {
+    if (!_brArmed) {
+      const b = $('br-apply');
+      b.classList.remove('primary'); b.classList.add('danger');
+      b.textContent = '再点一次，确认改名';
+      _brArmed = setTimeout(disarm, 5000);
+      return;
+    }
+    disarm();
+    await batchRenameCall(false);
+  };
+}
+
+async function batchRenameCall(dry) {
+  const folder = $('br-folder').value.trim();
+  const mode = (document.querySelector('input[name="br-mode"]:checked') || {}).value || 'date';
+  const find = ($('br-find') && $('br-find').value) || '';
+  const replace = ($('br-replace') && $('br-replace').value) || '';
+  const box = $('br-result');
+  if (!folder) { box.innerHTML = '<div class="pre-warn"><div class="pre-warn-item">请先选要改名的文件夹</div></div>'; return; }
+  if (mode === 'text' && !find) { box.innerHTML = '<div class="pre-warn"><div class="pre-warn-item">「替换文字」要先填原名里的文字</div></div>'; return; }
+  let r = null;
+  try { r = await W().batch_rename(folder, mode, find, replace, dry); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!r || !r.ok) {
+    box.innerHTML = `<div class="pre-warn"><div class="pre-warn-item">${esc((r && r.error) || '操作失败')}</div></div>`;
+    $('br-apply').disabled = true;
+    return;
+  }
+  const rows = r.rows || [];
+  if (!rows.length) {
+    box.innerHTML = `<div class="his-empty">这个文件夹第一层有 ${r.total} 个视频文件，没有需要改名的（日期已经是今天，或找不到要替换的文字）</div>`;
+    $('br-apply').disabled = true;
+    return;
+  }
+  const skipped = rows.length - r.will;
+  let head = '';
+  if (dry) {
+    head = `共 ${r.total} 个视频文件，其中 <b>${r.will}</b> 个会改名${skipped ? `，${skipped} 个跳过` : ''}：`;
+  } else {
+    head = `共 ${r.total} 个视频文件：已改名 <b>${r.changed}</b> 个${r.errors ? `，失败 ${r.errors} 个` : ''}${skipped ? `，跳过 ${skipped} 个` : ''}：`;
+  }
+  const show = rows.slice(0, 300);
+  const list = show.map((x) => `<div class="br-row ${x.ok ? '' : 'bad'}"><span class="br-old" title="${esc(x.old)}">${esc(x.old)}</span><span class="br-arrow">→</span><span class="br-new" title="${esc(x.new)}">${esc(x.new)}</span>${x.ok ? '' : `<span class="br-reason">${esc(x.reason)}</span>`}</div>`).join('');
+  box.innerHTML = `<div class="hint">${head}</div><div class="br-list">${list}${rows.length > show.length ? `<div class="hint">只列出前 ${show.length} 条</div>` : ''}</div>`;
+  $('br-apply').disabled = !(dry && r.will > 0);
+  if (!dry) {
+    toast(`批量改名完成：改了 ${r.changed} 个${skipped ? '，跳过 ' + skipped + ' 个' : ''}`);
+  }
+}
+
 /* ---------------- 绑定 ---------------- */
 function bind() {
   $('btn-add-dirs').onclick = addDirs;
@@ -1508,7 +1988,33 @@ function bind() {
   };
 
   $('btn-changelog').onclick = openChangelog;
-  $('btn-history').onclick = openHistory;
+  $('btn-history').onclick = () => openHistory();
+  $('btn-rename').onclick = openBatchRename;
+
+  // 项目档案
+  $('arch-select').onchange = () => {
+    ARCH_SEL = $('arch-select').value || '';
+    renderArchiveBar();
+  };
+  $('btn-arch-apply').onclick = () => applyArchive(ARCH_SEL);
+  $('btn-arch-save').onclick = saveCurrentToArchive;
+  $('btn-arch-edit').onclick = () => { if (ARCH_SEL) openArchiveEditor(ARCH_SEL); };
+  $('btn-arch-new').onclick = () => openArchiveEditor(null);
+  $('btn-arch-del').onclick = async () => {
+    const a = archiveById(ARCH_SEL);
+    if (!a) return;
+    const ok = await askDialog('删除档案', `确定删除项目档案「${a.name}」吗？\n\n只删这份档案登记：已生成的成片、历史记录、磁盘上的素材文件都不会动。`, '确认删除');
+    if (!ok) return;
+    let r = null;
+    try { r = await W().delete_archive(a.id); } catch (e) { r = { ok: false }; }
+    if (r && r.ok) {
+      const old = a.name;
+      ARCH_SEL = '';
+      setArchives(r.list);
+      toast('已删除档案「' + old + '」');
+    } else toast('删除失败', 'warn');
+  };
+  $('btn-gpu-diag').onclick = openGpuDiag;
   $('btn-about').onclick = openAbout;
   $('btn-cw').onclick = openCopywriting;
   $('btn-theme').onclick = toggleTheme;
@@ -1537,6 +2043,8 @@ function bind() {
   $('count').addEventListener('input', () => {
     if (!PREVIEW) $('foot-total').textContent = $('count').value || '0';
   });
+  $('project').addEventListener('change', () => refreshPrecheckQuiet());
+  $('dedup-by-project').addEventListener('change', () => scheduleSave());
 
   // 关闭窗口前保存
   window.addEventListener('beforeunload', () => {

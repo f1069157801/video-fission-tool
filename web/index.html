@@ -25,7 +25,8 @@
     <button class="icon-btn" id="btn-theme" data-tip="切换到亮色皮肤"><span id="theme-icon">☀</span></button>
     <button class="ghost" id="btn-cw" data-tip="打开文案中心：文案库、AI 创作、Prompt、金句库等（单独窗口）">文案中心</button>
     <button class="ghost" id="btn-changelog" data-tip="查看每个版本改了什么">更新日志</button>
-    <button class="ghost" id="btn-history" data-tip="查看之前生成过哪些组合，可清空">历史记录</button>
+    <button class="ghost" id="btn-history" data-tip="查看之前生成过哪些组合，可按项目筛选、按某条记录再生成，可清空">历史记录</button>
+    <button class="ghost" id="btn-rename" data-tip="批量改文件夹里成片的文件名：把旧日期改成今天，或替换其中的文字（先预览再执行，不会覆盖已有文件）">批量改名</button>
     <button class="ghost" id="btn-about" data-tip="软件版本与作者">关于</button>
   </div>
 </header>
@@ -34,6 +35,22 @@
   <!-- 左侧设置栏 -->
   <aside class="rail">
     <div class="rail-scroll">
+
+      <!-- 项目档案 -->
+      <section class="block" id="blk-archive">
+        <div class="block-head"><h2>项目档案</h2><span class="block-meta" id="arch-meta"></span></div>
+        <div class="row-inline">
+          <select id="arch-select" data-tip="一个项目一份档案：记住它的素材目录、项目名称模板（里面的 {日期} 会自动变成今天）、输出目录、条数、拼接与命名方式等"></select>
+          <button id="btn-arch-apply" class="small primary" data-tip="套用选中的档案：把它的素材目录、项目名、输出目录和各项设置一并带回界面">套用</button>
+        </div>
+        <div class="hint arch-info" id="arch-info"></div>
+        <div class="btn-row">
+          <button id="btn-arch-save" class="small" data-tip="把当前界面的素材目录、输出目录和各项设置存进选中的档案（没选档案时弹出新建档案）">保存到档案</button>
+          <button id="btn-arch-edit" class="small ghost" data-tip="修改档案的名称、别名、名称模板和自动建目录规则">编辑档案</button>
+          <button id="btn-arch-new" class="small ghost" data-tip="新建一份项目档案，用当前界面的素材目录和设置">新建</button>
+          <button id="btn-arch-del" class="small ghost" data-tip="删除选中的档案（已生成的成片和历史记录不受影响）">删除</button>
+        </div>
+      </section>
 
       <!-- 素材目录 -->
       <section class="block" id="blk-dirs">
@@ -127,6 +144,7 @@
           </div>
           <label class="check indent" data-tip="勾上后名字里会带上素材类型，例：…-口播种草内容段示例.mp4。仅智能命名生效，默认不勾。"><input type="checkbox" id="name-with-type"> 名字里带素材类型（仅智能命名生效）</label>
         </div>
+        <label class="check" id="dedup-proj-row" data-tip="不勾（默认）：和以前一样，所有项目共用历史去重——别的项目出过的组合这里也不会再出。勾上：只拿同一个项目档案的历史记录来去重，不同项目互不影响；之后生成的记录会自动记下所属档案。"><input type="checkbox" id="dedup-by-project"> 去重只算同一项目的记录</label>
       </section>
 
       <!-- 输出设置 -->
@@ -175,7 +193,11 @@
           </div>
           <div class="hint" data-tip="去重增强需要转码，所以会自动切到稳定模式。">开启后自动切换稳定模式，对生成速度影响极小</div>
         </div>
-        <div class="hint" id="encoder-info" data-tip="启动时自动检测，优先用显卡硬件编码，不可用时用 CPU"></div>
+        <div class="hint" id="auto-dir-info"></div>
+        <div class="row-inline enc-row">
+          <div class="hint" id="encoder-info" data-tip="启动时自动检测，优先用显卡硬件编码，不可用时用 CPU"></div>
+          <button id="btn-gpu-diag" class="small ghost" data-tip="显卡编码用不了时点这里：逐个试编 nvenc / qsv / amf，给出 ffmpeg 版本、显卡驱动、报错原文和判断，可重新下载覆盖 FFmpeg 组件">GPU 诊断</button>
+        </div>
       </section>
 
     </div>
@@ -222,6 +244,7 @@
       </div>
       <div class="est-line" id="est-line" data-tip="按当前设置、现有素材和历史使用情况估算出来的出片条数与复用上限。">添加素材目录后自动统计</div>
       <div class="type-tags" id="type-tags"></div>
+      <div class="src-summary hidden" id="src-summary"></div>
     </section>
 
     <div class="log-head">

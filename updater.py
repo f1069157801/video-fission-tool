@@ -7,15 +7,21 @@
   3. 程序会把 tag 和 core.APP_VERSION 比较；有新版本时下载附件、
      校验 SHA256（GitHub API 返回 asset.digest 时）→ 等待主进程退出 →
      备份旧目录 → 覆盖程序文件（保留程序目录里的 ffmpeg.exe / ffprobe.exe）→ 重启
+
+下载更新包走「镜像 / 源站 × 直连 / 系统代理」多条线路：先用 curl 试拉几秒测速，
+按速度排先后，优先最快的线路；失败或中途持续变慢自动换下一条。
+所有子进程都带 CREATE_NO_WINDOW，不弹黑框。
 """
 
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -29,11 +35,24 @@ _API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
 _UA = "XuyangFissionUpdater/1.0"
 
 # Release 附件下载加速镜像（前缀式：镜像地址 = 前缀 + 原始 GitHub 地址）
-# 下载前会先测速：镜像 / 源站哪个快走哪个，失败或中途变慢自动换下一条
+# 下载前会先测速：镜像 / 源站、直连 / 代理哪个快走哪个，失败或中途变慢自动换下一条
 GITHUB_MIRRORS = [
     ("gh-proxy 镜像", "https://gh-proxy.com/"),
 ]
-_PROBE_SECONDS = 3
+_PROBE_SECONDS = 4.0
+_PROBE_BYTES = 4 * 1024 * 1024
+
+
+def _no_window():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _log(msg):
+    try:
+        import logger
+        logger.log_info(msg)
+    except Exception:
+        pass
 
 
 def repo_slug():
@@ -134,6 +153,74 @@ def _asset_candidates(url):
     return out
 
 
+def _clean_env():
+    """去掉代理相关环境变量（走代理时用 -x 显式指定，直连时 --noproxy '*'）"""
+    env = os.environ.copy()
+    for k in list(env):
+        if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy"):
+            env.pop(k, None)
+    return env
+
+
+def _http_proxies():
+    """当前机器配置的代理（环境变量 + Windows 系统代理），去重"""
+    out = []
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        v = (os.environ.get(k) or "").strip()
+        if v and v not in out:
+            out.append(v)
+    if os.name == "nt":
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            )
+            enable, _t = winreg.QueryValueEx(key, "ProxyEnable")
+            if enable:
+                server, _t = winreg.QueryValueEx(key, "ProxyServer")
+                server = str(server or "").strip()
+                if "=" in server:
+                    kv = dict(x.split("=", 1) for x in server.split(";") if "=" in x)
+                    server = kv.get("https") or kv.get("http") or ""
+                server = server.strip()
+                if server:
+                    if "://" not in server:
+                        server = "http://" + server
+                    if server not in out:
+                        out.append(server)
+        except Exception:
+            pass
+    return out
+
+
+def _route_variants(url):
+    """展开「镜像/源站 × 直连/代理」所有线路"""
+    pairs = _asset_candidates(url)
+    proxies = _http_proxies()
+    out = []
+    idx = 0
+    for label, u in pairs:
+        modes = [("direct", "直连", "")]
+        for p in proxies:
+            modes.append(("proxy", "代理", p))
+        for mode, mlabel, proxy in modes:
+            out.append({
+                "label": label, "mode_label": mlabel, "mode": mode, "proxy": proxy,
+                "url": u, "idx": idx, "speed": 0.0,
+            })
+            idx += 1
+    return out
+
+
+def _route_name(r):
+    return "%s（%s）" % (r["label"], r["mode_label"])
+
+
+def _proxy_args(mode, proxy):
+    return ["--noproxy", "*"] if mode == "direct" else ["-x", proxy]
+
+
 def _find_curl():
     """系统自带 curl.exe（Win10 1803+ 随系统附带）；没有返回空串"""
     p = shutil.which("curl")
@@ -143,27 +230,56 @@ def _find_curl():
     return cand if os.path.exists(cand) else ""
 
 
-def _probe_url(url, curl):
-    """用 curl 试拉最多 _PROBE_SECONDS 秒，返回平均速度（字节/秒）；失败返回 0"""
-    fd, tmp = tempfile.mkstemp(prefix="fission_upd_probe_")
-    os.close(fd)
-    t0 = time.time()
+def _kill_quiet(proc):
     try:
-        subprocess.run(
-            [curl, "-sS", "-L", "--fail", "--connect-timeout", "4",
-             "--max-time", str(_PROBE_SECONDS), "-A", _UA, "-o", tmp, url],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL, timeout=_PROBE_SECONDS + 8,
-        )
-        got = os.path.getsize(tmp)
-        return got / max(0.001, time.time() - t0) if got > 0 else 0.0
+        if proc.poll() is None:
+            proc.kill()
     except Exception:
+        pass
+
+
+def _probe_route(route, curl):
+    """用 curl 试拉最多 _PROBE_SECONDS 秒（最多 _PROBE_BYTES），返回平均速度（字节/秒）；失败返回 0"""
+    if not curl:
         return 0.0
-    finally:
+    cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "6", "-A", _UA]
+    cmd += _proxy_args(route["mode"], route["proxy"])
+    cmd.append(route["url"])
+    t0 = time.time()
+    got = 0
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=_clean_env(), creationflags=_no_window(),
+        )
+        timer = threading.Timer(_PROBE_SECONDS, _kill_quiet, args=(proc,))
+        timer.start()
         try:
-            os.remove(tmp)
-        except Exception:
-            pass
+            while got < _PROBE_BYTES:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+        finally:
+            timer.cancel()
+            _kill_quiet(proc)
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+    except Exception:
+        got = 0
+    elapsed = max(0.001, time.time() - t0)
+    return got / elapsed if got > 0 else 0.0
+
+
+def _probe_url(url, curl):
+    """兼容旧调用：测单个地址（直连）"""
+    return _probe_route({"url": url, "mode": "direct", "proxy": "", "label": "", "mode_label": "直连"}, curl)
 
 
 def _sha256_file(path):
@@ -182,7 +298,7 @@ def _report(on_progress, st):
             pass
 
 
-def _download_one(url, dest, total, on_progress, curl, guard):
+def _download_one(url, dest, total, on_progress, curl, guard, mode="direct", proxy=""):
     """从单个地址下载到 dest，返回文件 sha256；有 curl 用 curl（带速度兜底），否则用 urllib"""
     if curl:
         cmd = [curl, "-sS", "-L", "--fail", "--connect-timeout", "20",
@@ -192,11 +308,11 @@ def _download_one(url, dest, total, on_progress, curl, guard):
             cmd += ["--speed-limit", "150000", "--speed-time", "15"]
         else:
             cmd += ["--retry", "2", "--retry-delay", "2"]
+        cmd += _proxy_args(mode, proxy)
         cmd.append(url)
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         proc = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL, creationflags=flags,
+            stdin=subprocess.DEVNULL, env=_clean_env(), creationflags=_no_window(),
         )
         t0 = time.time()
         last_emit = 0.0
@@ -256,25 +372,33 @@ def _download_one(url, dest, total, on_progress, curl, guard):
 def download_asset(asset, dest_dir, on_progress=None):
     """下载 Release 附件到 dest_dir，返回 (本地路径, sha256)；有 digest 时校验
 
-    多条线路（镜像 / 源站）先测速排序，再逐条尝试：失败或中途变慢就换下一条。
+    多条线路（镜像/源站 × 直连/代理）先测速排序，再逐条尝试：失败或中途变慢就换下一条。
     """
     os.makedirs(dest_dir, exist_ok=True)
     dest = os.path.join(dest_dir, asset.get("name") or "update.zip")
     total = int(asset.get("size") or 0)
-    urls = _asset_candidates(asset["url"])
+    routes = _route_variants(asset["url"])
     curl = _find_curl()
-    ordered = urls
-    if curl and len(urls) > 1:
-        scored = []
-        for i, (label, url) in enumerate(urls):
+    ordered = routes
+    if curl and len(routes) > 1:
+        for i, r in enumerate(routes):
             _report(on_progress, {
                 "phase": "probing",
-                "message": "正在检测更新包下载线路（%d/%d）：%s …" % (i + 1, len(urls), label),
+                "message": "正在检测更新包下载线路（%d/%d）：%s …" % (i + 1, len(routes), _route_name(r)),
             })
-            scored.append((_probe_url(url, curl), i, label, url))
-        good = sorted([x for x in scored if x[0] > 0], key=lambda x: (-x[0], x[1]))
-        ordered = [(label, url) for _s, _i, label, url in good]
-        ordered += [(label, url) for s, _i, label, url in scored if s <= 0]
+            t0 = time.time()
+            r["speed"] = _probe_route(r, curl)
+            _log("[更新] 测速 %s → %.0f KB/s（%.2fs）" % (
+                _route_name(r), r["speed"] / 1024.0, time.time() - t0))
+        good = sorted([r for r in routes if r["speed"] > 0], key=lambda r: (-r["speed"], r["idx"]))
+        bad = [r for r in routes if r["speed"] <= 0]
+        ordered = good + bad
+        _log("[更新] 测速排序：" + " > ".join(
+            "%s(%s)" % (_route_name(r), ("%.0f KB/s" % (r["speed"] / 1024.0)) if r["speed"] > 0 else "没测通")
+            for r in ordered))
+    elif curl:
+        ordered = routes
+        _log("[更新] 只有一条线路，直接下载：%s" % _route_name(routes[0]))
 
     want = ""
     digest = (asset.get("digest") or "").strip().lower()
@@ -282,14 +406,20 @@ def download_asset(asset, dest_dir, on_progress=None):
         want = digest.split(":", 1)[1].strip()
 
     last_err = ""
-    for k, (label, url) in enumerate(ordered):
+    for k, r in enumerate(ordered):
+        t0 = time.time()
         try:
-            got = _download_one(url, dest, total, on_progress, curl, guard=(k + 1 < len(ordered)))
+            _log("[更新] 第 %d/%d 条线路开始：%s" % (k + 1, len(ordered), _route_name(r)))
+            got = _download_one(
+                r["url"], dest, total, on_progress, curl,
+                guard=(k + 1 < len(ordered)), mode=r["mode"], proxy=r["proxy"])
             if want and want != got:
                 raise RuntimeError("更新包校验失败（SHA256 不一致），已放弃安装")
+            _log("[更新] 下载成功：%s（用时 %.1fs）" % (_route_name(r), time.time() - t0))
             return dest, got
         except Exception as e:
-            last_err = "%s：%s" % (label, e)
+            last_err = "%s：%s" % (_route_name(r), e)
+            _log("[更新] 第 %d 条线路失败（%.1fs）：%s" % (k + 1, time.time() - t0, last_err))
             try:
                 if os.path.exists(dest):
                     os.remove(dest)
@@ -374,22 +504,24 @@ Remove-Item -Force (Join-Path $WorkDir 'apply_update.ps1') -ErrorAction Silently
 
 
 def launch_applier(src_root, dst_root, exe_name, old_pid, work_dir):
-    """写入并启动 PowerShell 替换脚本；调用方随后应尽快退出当前进程"""
+    """写入并启动 PowerShell 替换脚本（隐藏窗口）；调用方随后应尽快退出当前进程"""
     os.makedirs(work_dir, exist_ok=True)
     ps1 = os.path.join(work_dir, "apply_update.ps1")
     with open(ps1, "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(_APPLY_SCRIPT)
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    flags = _no_window()
     if os.name == "nt":
         flags |= subprocess.CREATE_NEW_PROCESS_GROUP
     cmd = [
-        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-WindowStyle", "Hidden", "-File", ps1,
+        "powershell.exe", "-NoProfile", "-WindowStyle", "Hidden",
+        "-ExecutionPolicy", "Bypass", "-File", ps1,
         "-OldPid", str(int(old_pid)),
         "-Src", src_root,
         "-Dst", dst_root,
         "-ExeName", exe_name,
         "-WorkDir", work_dir,
     ]
-    subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    subprocess.Popen(cmd, creationflags=flags, close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
     return ps1

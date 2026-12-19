@@ -35,6 +35,15 @@ _stop_event = threading.Event()
 _cw_proc = None          # AI 文案中心子进程
 
 CHANGELOG = [
+    ("V14.1.0", "2026-12-20", [
+        "新增「项目档案」：左侧顶部下拉选项目 → 套用，一键带回这个项目上次的素材目录、项目名称模板（{日期} 自动变今天）、输出目录、条数、拼接方式、命名方式、分辨率等；支持别名（如湿无踪↔湿旡踪、猴头菇↔二猴）；档案存在 data/projects.json，不写死任何项目名或目录层级",
+        "输出目录可按档案自动生成：输出根 + 项目文件夹（可写多级，如 2026年货节\\3.高端三宝）+ 周期（本周一~今天）+ 日期 + 类型（裂变/种草），不绑死任何项目名或固定层级",
+        "生成前检查：项目名称里的日期和今天不一致会提醒一键改；素材目录不在档案里、或素材的文件名/所在文件夹里出现别的项目的名称/别名会列出文件提醒（按档案的名称和别名识别，取最长的词为准）；确认框显示输出目录、条数、示例文件名",
+        "命名与数量新增可选开关「去重只算同一项目的记录」（默认关＝和以前一样全局去重）；新生成的历史记录会记下所属档案",
+        "历史记录支持按项目筛选、按某条历史记录的素材组合重新出片；新增「批量改名」工具（预览确认后把成片文件名里的旧日期等文字批量替换，重名自动跳过）",
+        "GPU 诊断：输出设置里可点「GPU 诊断」，逐个用详细日志试编 nvenc/qsv/amf，报告含 ffmpeg 构建版本、NVENC API、显卡驱动、报错原文与判断，保存到 data/gpu_diag.txt；诊断窗口可直接重新下载覆盖 FFmpeg 组件（国内镜像 9.0.2）",
+        "更新包下载：探测与下载全部静默（不再弹黑框控制台）；镜像/源站 × 直连/代理都测速排序，测速与每次尝试结果写进日志",
+    ]),
     ("V14.0.4", "2026-12-20", [
         "修复下载测速排序：国内镜像的两个文件（ffmpeg、ffprobe）都会测速，缺一个整条线路就记 0；每个候选最多拉 4MB，避免只测到首包突发速度",
         "排序规则从「纯速度」改为「预计耗时 = 文件大小 ÷ 实测速度」，68MB 的国内镜像不会因为测速略低被 205MB 的大包抢到前面；测速明细、预计耗时、每条线路实际下载用时都写进程序日志",
@@ -239,7 +248,7 @@ def _mk_mats(files, probe):
 def _estimate(mats, cfg):
     """返回 (预估条数, 动态最大复用, 健康值, 健康说明)"""
     mode = cfg.get("mode", "time")
-    hist = core.build_history_data_raw()
+    hist = core.history_for_cfg(cfg)
 
     formula = None
     if mode == "formula":
@@ -325,7 +334,9 @@ class Api:
     def get_init(self):
         c = core.cfg or {}
         return {
-            "app": {"name": core.APP_NAME, "version": core.APP_VERSION, "repo": updater.repo_slug()},
+            "app": {"name": core.APP_NAME, "version": core.APP_VERSION, "repo": updater.repo_slug(),
+                    "today": core.today_md()},
+            "projects": core.list_projects(),
             "dirs": list(self.dirs),
             "cfg": {
                 "output": c.get("output_dir", ""),
@@ -346,6 +357,7 @@ class Api:
                 "opener_only": bool(c.get("opener_only", False)),
                 "naming_mode": c.get("naming_mode", "default"),
                 "name_with_type": bool(c.get("name_with_type", False)),
+                "dedup_by_project": bool(c.get("dedup_by_project", False)),
             },
             "theme": c.get("theme", "dark"),
             "custom_formula": list(c.get("custom_formula", []) or []),
@@ -453,6 +465,7 @@ class Api:
                 "opener_only": bool(cfg.get("opener_only", False)),
                 "naming_mode": cfg.get("naming_mode", "default"),
                 "name_with_type": bool(cfg.get("name_with_type", False)),
+                "dedup_by_project": bool(cfg.get("dedup_by_project", False)),
             })
             if theme in ("dark", "light"):
                 cur["theme"] = theme
@@ -576,8 +589,11 @@ class Api:
                 "type_limit": bool(cfg.get("type_limit", False)),
                 "opener_only": bool(cfg.get("opener_only", False)),
                 "count": max(1, int(cfg.get("count", 4) or 4)),
+                "project": str(cfg.get("project", "") or ""),
+                "dedup_by_project": bool(cfg.get("dedup_by_project", False)),
+                "profile_id": str(cfg.get("profile_id", "") or ""),
             }
-            hist = core.build_history_data_raw()
+            hist = core.history_for_cfg(work)
             est, dmu, health, desc = _estimate(mats, work)
             work["max_use"] = dmu
 
@@ -714,6 +730,8 @@ class Api:
                 "opener_only": bool(cfg.get("opener_only", False)),
                 "naming_mode": cfg.get("naming_mode", "default"),
                 "name_with_type": bool(cfg.get("name_with_type", False)),
+                "dedup_by_project": bool(cfg.get("dedup_by_project", False)),
+                "profile_id": str(cfg.get("profile_id", "") or ""),
             }
 
             files = core.scan_files_with_cache(dirs)
@@ -797,21 +815,49 @@ class Api:
                 cmd = [sys.executable, exe, "--copywriting"]
             else:
                 cmd = [exe, "--copywriting"]
-            _cw_proc = subprocess.Popen(cmd, cwd=HERE)
+            _cw_proc = subprocess.Popen(cmd, cwd=HERE,
+                                          creationflags=getattr(core, "_NO_WINDOW", 0))
             return {"ok": True, "msg": ""}
         except Exception:
             return {"ok": False, "msg": traceback.format_exc()}
 
-    def get_history(self):
-        """历史记录：汇总统计（按全量算）+ 最近的明细行（最新的在前）"""
+    def get_history(self, project_id=""):
+        """历史记录：汇总统计 + 最近明细行；可按项目档案筛选（project_id 为空=全部）"""
         try:
             rows = core.build_history_records()
         except Exception:
             rows = []
 
+        projs = []
+        try:
+            for a in (core.list_projects().get("projects") or []):
+                projs.append({"id": a.get("id"), "name": a.get("name", "")})
+        except Exception:
+            projs = []
+
+        pid = str(project_id or "")
+        arch = None
+        if pid:
+            try:
+                arch = (core._load_projects().get("projects") or {}).get(pid)
+            except Exception:
+                arch = None
+            if not isinstance(arch, dict):
+                arch = None
+
+        kept = []
+        for i, r in enumerate(rows):
+            if arch is not None:
+                if r.get("profile_id"):
+                    if str(r.get("profile_id")) != str(arch.get("id")):
+                        continue
+                elif not core._record_matches_archive(r, arch):
+                    continue
+            kept.append((i, r))
+
         def _dist(key):
             cnt = {}
-            for r in rows:
+            for _i, r in kept:
                 v = r.get(key) or ""
                 if key == "segs":
                     try:
@@ -825,12 +871,13 @@ class Api:
                 return [[str(k), v] for k, v in sorted(cnt.items())]
             return [[str(k), v] for k, v in sorted(cnt.items(), key=lambda x: -x[1])]
 
-        rich = [r for r in rows if r.get("ts")]
+        kept_rows = [r for _i, r in kept]
+        rich = [r for r in kept_rows if r.get("ts")]
         dates = sorted(str(r.get("ts") or "") for r in rich if r.get("ts"))
         summary = {
-            "total": len(rows),
+            "total": len(kept_rows),
             "rich": len(rich),
-            "old": len(rows) - len(rich),
+            "old": len(kept_rows) - len(rich),
             "date_from": dates[0][:10] if dates else "",
             "date_to": dates[-1][:10] if dates else "",
             "segs": _dist("segs"),
@@ -838,8 +885,213 @@ class Api:
             "stitch": _dist("stitch"),
             "fmt": _dist("fmt"),
         }
-        detail = rows[-300:][::-1]
-        return {"total": len(rows), "summary": summary, "rows": detail}
+        detail = []
+        for i, r in kept[-300:][::-1]:
+            d = dict(r)
+            d["rid"] = i
+            detail.append(d)
+        fname = ""
+        if arch is not None:
+            fname = str(arch.get("name") or "")
+        return {"total": len(kept_rows), "total_all": len(rows), "summary": summary,
+                "rows": detail, "projects": projs, "filter": pid, "filter_name": fname}
+
+    # ---------- 项目档案 ----------
+
+    def list_projects(self):
+        try:
+            return core.list_projects()
+        except Exception:
+            return {"projects": [], "last_active": ""}
+
+    def save_archive(self, payload, pid=None):
+        try:
+            arch = core.save_archive(dict(payload or {}), pid or None)
+            return {"ok": True, "archive": arch, "list": core.list_projects()}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    def delete_archive(self, pid):
+        try:
+            ok = core.delete_archive(str(pid or ""))
+            if ok:
+                self._preview = None
+            return {"ok": bool(ok), "list": core.list_projects()}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    def apply_archive(self, pid):
+        try:
+            r = core.apply_archive(str(pid or ""))
+            self.dirs = list(r.get("dirs") or [])
+            self._preview = None
+            self._mats = None
+            self._mats_dirs = None
+            return {"ok": True, "result": r, "dirs": list(self.dirs),
+                    "list": core.list_projects()}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    # ---------- 生成前检查 ----------
+
+    def precheck(self, cfg, dirs, project_id=""):
+        try:
+            return core.precheck_generate(dict(cfg or {}), list(dirs or []),
+                                          str(project_id or ""))
+        except Exception:
+            return {"ok": False, "error": traceback.format_exc(),
+                    "warnings": [], "sources": [], "date_fix": None}
+
+    # ---------- GPU 诊断 ----------
+
+    def diagnose_gpu(self):
+        try:
+            return core.diagnose_gpu()
+        except Exception:
+            return {"ok": False, "report": traceback.format_exc(), "file": "",
+                    "hints": ["诊断过程出错，详情看日志"],
+                    "encoder": getattr(core, "GPU_MODE", "cpu")}
+
+    def open_data_dir(self):
+        try:
+            os.makedirs(core.DATA_DIR, exist_ok=True)
+            os.startfile(core.DATA_DIR)  # noqa: 仅 Windows
+            return True
+        except Exception:
+            return False
+
+    # ---------- 按历史记录再生成 ----------
+
+    def regenerate_from_history(self, rid, cfg):
+        """把某条历史记录的素材组合原样放回「本次拼接预览」；确认后开始生成就是出这一组"""
+        try:
+            recs = core.build_history_records()
+            try:
+                rid = int(rid)
+            except Exception:
+                return {"ok": False, "error": "记录编号不对"}
+            if rid < 0 or rid >= len(recs):
+                return {"ok": False, "error": "找不到这条历史记录（可能历史已被清空）"}
+            rec = recs[rid]
+            ids = list(rec.get("ids") or [])
+            if not ids:
+                return {"ok": False, "error": "这条历史记录里没有素材明细"}
+            dirs = list(cfg.get("dirs") or self.dirs or [])
+            if not dirs:
+                return {"ok": False, "error": "请先添加素材目录，再按历史记录再生成"}
+            files = core.scan_files_with_cache(dirs)
+            if not files:
+                return {"ok": False, "error": "素材目录里没有扫到视频文件"}
+            probe = core.scan_materials_parallel(files)
+            mats = _mk_mats(files, probe)
+            by_hash = {}
+            for m in mats:
+                by_hash.setdefault(m["hash"], m)
+            combo, missing = [], 0
+            for h in ids:
+                m = by_hash.get(h)
+                if m is None:
+                    missing += 1
+                else:
+                    combo.append(m)
+            if missing:
+                return {"ok": False, "error": "这条记录有 %d 段素材在当前素材目录里找不到（文件被移动/删除，或素材目录没加全）" % missing}
+            combos = [{"list": combo, "ids": ids}]
+            self._mats = mats
+            self._mats_dirs = dirs
+            work = {
+                "mode": cfg.get("mode", "time"),
+                "min": int(cfg.get("min", 120) or 120),
+                "max": int(cfg.get("max", 200) or 200),
+                "seg": int(cfg.get("seg", 4) or 4),
+                "formula_type": cfg.get("formula_type", "A"),
+                "type_limit": bool(cfg.get("type_limit", False)),
+                "opener_only": bool(cfg.get("opener_only", False)),
+                "count": 1,
+                "project": str(cfg.get("project", "") or ""),
+                "dedup_by_project": bool(cfg.get("dedup_by_project", False)),
+                "profile_id": str(cfg.get("profile_id", "") or ""),
+            }
+            est, dmu, health, desc = _estimate(mats, work)
+            stats = {"duplicate": 0, "history": 0, "similar": 0, "hist_similar": 0,
+                     "overuse": 0, "exposure": 0, "invalid": 0, "duration": 0, "opener": 0}
+            rows = self._preview_rows(combos, cfg)
+            self._preview = {
+                "sig": self._preview_sig(cfg, dirs),
+                "name_sig": self._name_sig(cfg),
+                "combos": combos,
+                "stats": stats,
+            }
+            return {"ok": True, "empty": False, "total": len(rows), "wanted": len(rows),
+                    "combos": rows, "stats": stats, "est": est, "max_use": dmu,
+                    "health": health, "health_desc": desc, "from_history": True,
+                    "record": {"ts": rec.get("ts", ""), "project": rec.get("project", ""),
+                               "segs": len(ids)}}
+        except Exception:
+            return {"ok": False, "error": traceback.format_exc()}
+
+    # ---------- 批量改名 ----------
+
+    def batch_rename(self, folder, mode="date", find="", replace="", dry_run=True):
+        """批量改文件名：把名称里的日期改成今天（mode=date）或替换文字（mode=text）。
+        只处理所选文件夹第一层的视频文件；目标名已存在会跳过，不覆盖。"""
+        try:
+            folder = str(folder or "").strip()
+            if not folder or not os.path.isdir(folder):
+                return {"ok": False, "error": "文件夹不存在：" + folder}
+            now_dt = datetime.now()
+            names = sorted(n for n in os.listdir(folder)
+                           if os.path.isfile(os.path.join(folder, n)) and core.is_video_file(n))
+            f_txt = str(find or "")
+            r_txt = str(replace or "")
+            plan = []
+            for n in names:
+                if mode == "date":
+                    nb = core._replace_dates(n, now_dt)
+                    new = n if (not nb or nb == n) else nb
+                else:
+                    if not f_txt:
+                        return {"ok": False, "error": "请填写要替换的文字"}
+                    new = n.replace(f_txt, r_txt)
+                if new and new != n:
+                    plan.append({"old": n, "new": new, "ok": True, "reason": ""})
+            taken = {n.lower() for n in names}
+            seen_new = set()
+            for p in plan:
+                key = p["new"].lower()
+                if key == p["old"].lower():
+                    p["ok"] = False
+                    p["reason"] = "新名字和原名一样"
+                elif key in taken:
+                    p["ok"] = False
+                    p["reason"] = "目标文件名已存在"
+                elif key in seen_new:
+                    p["ok"] = False
+                    p["reason"] = "和本批另一条新名字重复"
+                elif not p["new"].strip() or any(c in p["new"] for c in '<>:"/\\|?*'):
+                    p["ok"] = False
+                    p["reason"] = "新名字含非法字符"
+                if p["ok"]:
+                    seen_new.add(key)
+            changed = 0
+            errors = 0
+            if not dry_run:
+                for p in plan:
+                    if not p["ok"]:
+                        continue
+                    try:
+                        os.rename(os.path.join(folder, p["old"]),
+                                  os.path.join(folder, p["new"]))
+                        changed += 1
+                    except Exception as e:
+                        p["ok"] = False
+                        p["reason"] = "改名失败：" + str(e)
+                        errors += 1
+            return {"ok": True, "folder": folder, "dry_run": bool(dry_run),
+                    "rows": plan, "total": len(names), "will": sum(1 for p in plan if p["ok"]),
+                    "changed": changed, "errors": errors}
+        except Exception:
+            return {"ok": False, "error": traceback.format_exc()}
 
     def get_changelog(self):
         return CHANGELOG

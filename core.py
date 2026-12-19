@@ -12,7 +12,7 @@ import traceback
 import unicodedata
 import bisect
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import time
 import sys
 import uuid
@@ -137,7 +137,7 @@ PAD_XL = 20   # 卡片内边距
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.0.4"
+APP_VERSION = "V14.1.0"
 
 AUTHOR = "旭阳"
 
@@ -307,6 +307,9 @@ config_file = os.path.join(
     "config.json"
 )
 
+# 项目档案（每个项目上次用的素材目录 / 输出位置 / 命名模板 / 参数）
+PROJECTS_FILE = os.path.join(DATA_DIR, "projects.json")
+
 if not os.path.exists(config_file):
 
     with open(
@@ -361,6 +364,583 @@ def _save_config(data, quiet=False):
         if not quiet:
             messagebox.showerror("配置保存失败", f"无法保存配置文件:\n{e}\n\n请检查磁盘空间和权限后重试。")
         raise
+
+# =========================================================
+# 项目档案（通用，不写死任何项目；所有项目名/目录/模板都只是数据）
+# =========================================================
+
+DEFAULT_DIR_TEMPLATE = "{周期}\\{日期}\\{类型}"
+
+
+def _load_projects():
+    """读取 data/projects.json；损坏时备份并从空开始"""
+    empty = {"projects": {}, "last_active": ""}
+    if not os.path.exists(PROJECTS_FILE):
+        return empty
+    try:
+        with open(PROJECTS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return empty
+        if not isinstance(data.get("projects"), dict):
+            data["projects"] = {}
+        data.setdefault("last_active", "")
+        return data
+    except Exception as e:
+        log_error(f"[档案] projects.json 读取失败：{e}")
+        return empty
+
+
+def _save_projects(data):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = PROJECTS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, PROJECTS_FILE)
+    except Exception as e:
+        log_error(f"[档案] projects.json 保存失败：{e}")
+        raise
+
+
+def today_md(now=None):
+    """成片命名用的今天日期：12.20 这种（和 run() 里的 date 一致）"""
+    now = now or datetime.now()
+    return f"{now.month:02d}.{now.day:02d}"
+
+
+def _fmt_date_like(now, style, padded=False, year=0):
+    m, d = now.month, now.day
+    mm = f"{m:02d}" if padded else str(m)
+    dd = f"{d:02d}" if padded else str(d)
+    if style == "dot":
+        return f"{mm}.{dd}"
+    if style == "dash":
+        return f"{mm}-{dd}"
+    if style == "cn":
+        return f"{m}月{d}日"
+    if style == "compact":
+        return f"{year or now.year}{m:02d}{d:02d}"
+    return f"{mm}.{dd}"
+
+
+def find_date_tokens(text, now=None):
+    """在文字里找日期写法（12.16 / 12-16 / 12月16日 / 20261216），返回出现位置列表"""
+    text = str(text or "")
+    base_year = (now or datetime.now()).year
+    raw = []
+    pats = [
+        (r"(?<!\d)(\d{1,2})\.(\d{1,2})(?!\d)", "dot"),
+        (r"(?<!\d)(\d{1,2})-(\d{1,2})(?!\d)", "dash"),
+        (r"(?<!\d)(\d{1,2})月(\d{1,2})[日号]?", "cn"),
+        (r"(?<!\d)(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)", "compact"),
+    ]
+    for pat, style in pats:
+        for m in re.finditer(pat, text):
+            try:
+                if style == "compact":
+                    y, mo, da = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                    year = y
+                else:
+                    year = base_year
+                    mo, da = int(m.group(1)), int(m.group(2))
+                if not (1 <= mo <= 12 and 1 <= da <= 31):
+                    continue
+                raw.append({"start": m.start(), "end": m.end(), "raw": m.group(0),
+                            "month": mo, "day": da, "style": style, "year": year,
+                            "padded": len(m.group(1)) == 2 and m.group(1).startswith("0")})
+            except Exception:
+                continue
+    raw.sort(key=lambda x: (x["start"], -(x["end"] - x["start"])))
+    out, last_end = [], -1
+    for t in raw:
+        if t["start"] >= last_end:
+            out.append(t)
+            last_end = t["end"]
+    return out
+
+
+def _replace_dates(text, now=None):
+    """把文字里的日期全换成今天；没有日期返回 None"""
+    now = now or datetime.now()
+    toks = find_date_tokens(text, now)
+    if not toks:
+        return None
+    s = str(text)
+    for t in reversed(toks):
+        rep = _fmt_date_like(now, t["style"], padded=t["padded"], year=t["year"])
+        s = s[:t["start"]] + rep + s[t["end"]:]
+    return s
+
+
+def date_mismatch_info(project_text, now=None):
+    """项目名称里的日期和今天不一致就返回 {found, today, fixed}，否则 None"""
+    now = now or datetime.now()
+    toks = find_date_tokens(project_text, now)
+    bad = [t for t in toks if (t["month"], t["day"]) != (now.month, now.day)]
+    if not bad:
+        return None
+    return {
+        "found": bad[0]["raw"],
+        "today": today_md(now),
+        "fixed": _replace_dates(project_text, now) or project_text,
+        "count": len(bad),
+    }
+
+
+def template_from_project(project_text, now=None):
+    """把项目名称里「今天的日期」换成 {日期}，以后套用自动跟着日期走"""
+    now = now or datetime.now()
+    s = str(project_text or "")
+    toks = [t for t in find_date_tokens(s, now)
+            if (t["month"], t["day"]) == (now.month, now.day)]
+    for t in reversed(toks):
+        s = s[:t["start"]] + "{日期}" + s[t["end"]:]
+    return s
+
+
+def expand_template(tpl, now=None):
+    """把模板里的 {日期} 换成今天"""
+    return str(tpl or "").replace("{日期}", today_md(now))
+
+
+def period_text(now=None):
+    """本周期：本周一 ~ 今天，例 12.14-12.19；周一当天只给一个日期"""
+    now = now or datetime.now()
+    monday = now - timedelta(days=now.weekday())
+    a = f"{monday.month}.{monday.day}"
+    b = f"{now.month}.{now.day}"
+    return a if a == b else f"{a}-{b}"
+
+
+def _norm_path(p):
+    try:
+        return os.path.normcase(os.path.normpath(os.path.abspath(str(p))))
+    except Exception:
+        return os.path.normcase(str(p or ""))
+
+
+def _is_within(child, parent):
+    child, parent = _norm_path(child), _norm_path(parent)
+    if not child or not parent:
+        return False
+    return child == parent or child.startswith(parent + os.sep)
+
+
+def _is_abs_win(p):
+    return bool(re.match(r"^([A-Za-z]:[\\/]|\\\\)", str(p or "")))
+
+
+def compute_output_dir(archive, now=None):
+    """按档案计算自动输出目录：输出根 \\ 项目文件夹 \\ 周期 \\ 日期 \\ 类型"""
+    now = now or datetime.now()
+    root = str(archive.get("output_root") or "").strip()
+    folder_raw = str(archive.get("output_folder") or "").strip()
+    folder = folder_raw.replace("/", "\\").strip("\\")
+    tpl = str(archive.get("dir_template") or DEFAULT_DIR_TEMPLATE)
+    if folder and _is_abs_win(folder):
+        base = folder
+    elif folder and "{文件夹}" not in tpl:
+        base = os.path.join(root, folder) if root else folder
+    else:
+        # 模板自己会用 {文件夹} 决定放哪儿，这里不再先拼一层
+        base = root
+    sub = (tpl.replace("{周期}", period_text(now))
+              .replace("{日期}", today_md(now))
+              .replace("{类型}", str(archive.get("kind") or "裂变"))
+              .replace("{文件夹}", folder)
+              .replace("{项目}", str(archive.get("name") or "")))
+    sub = sub.replace("/", os.sep).replace("\\", os.sep).strip(os.sep)
+    if base and sub:
+        return os.path.normpath(os.path.join(base, sub))
+    return os.path.normpath(base or sub) if (base or sub) else ""
+
+
+def _norm_tag(s):
+    s = unicodedata.normalize("NFKC", str(s or ""))
+    s = re.sub(r"\s+", "", s)
+    s = re.sub(r"\d+$", "", s)
+    return s.casefold()
+
+
+def _project_key(text):
+    """去掉日期、空白、末尾序号后的项目标识，用来对上新旧历史记录"""
+    s = str(text or "")
+    toks = find_date_tokens(s)
+    for t in reversed(toks):
+        s = s[:t["start"]] + "" + s[t["end"]:]
+    s = unicodedata.normalize("NFKC", s)
+    s = re.sub(r"\s+", "", s)
+    s = re.sub(r"[（(]\s*\d+\s*[)）]$", "", s)
+    s = re.sub(r"\d+$", "", s)
+    return s.strip("-_ .")
+
+
+def _project_identity_terms(archive):
+    """项目的身份词：档案名、别名、名称模板里最后一个项目词（去掉通用前缀和日期）"""
+    terms = set()
+    if not isinstance(archive, dict):
+        return terms
+    for raw in [archive.get("name", "")] + list(archive.get("aliases") or []):
+        t = _norm_tag(raw)
+        if t:
+            terms.add(t)
+    tpl = archive.get("name_template") or ""
+    if tpl:
+        key = _project_key(expand_template(tpl))
+        parts = [p for p in re.split(r"[-_/\\\s]+", key) if p]
+        if parts:
+            t = _norm_tag(parts[-1])
+            if t:
+                terms.add(t)
+    return terms
+
+
+def resolve_archive(project_text, data=None, project_id=""):
+    """按档案 id 或项目名称找一个档案；找不到返回 None"""
+    data = data if data is not None else _load_projects()
+    projects = data.get("projects") or {}
+    if project_id and project_id in projects:
+        return projects[project_id]
+    proj = str(project_text or "")
+    if not proj:
+        return None
+    key = _project_key(proj)
+    tokens = [t for t in re.split(r"[-_/\\\s]+", key) if t]
+    for a in projects.values():
+        if not isinstance(a, dict):
+            continue
+        akey = _project_key(expand_template(a.get("name_template") or ""))
+        if key and akey and key == akey:
+            return a
+        if key and key == _project_key(a.get("name", "")):
+            return a
+        terms = _project_identity_terms(a)
+        for tok in tokens:
+            nt = _norm_tag(tok)
+            if nt and nt in terms:
+                return a
+    return None
+
+
+def _archive_record(pid, payload, existing=None):
+    """整理一条档案数据（settings 只保留已知字段）"""
+    existing = existing or {}
+    cfg = payload.get("cfg") or {}
+    keep = ("output", "project", "count", "mode", "min", "max", "seg", "format", "res",
+            "fps", "formula_type", "enable_speed", "enable_crop", "enable_bgm",
+            "type_limit", "opener_only", "naming_mode", "name_with_type")
+    settings = {}
+    for k in keep:
+        if k in cfg:
+            settings[k] = cfg.get(k)
+        elif k in (existing.get("settings") or {}):
+            settings[k] = existing["settings"][k]
+
+    def _aliases(v):
+        if isinstance(v, str):
+            parts = re.split(r"[,，;；\n]+", v)
+        else:
+            parts = list(v or [])
+        out = []
+        for a in parts:
+            a = str(a).strip()
+            if a and a not in out:
+                out.append(a)
+        return out
+
+    name = str(payload.get("name") or existing.get("name") or "").strip()
+    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    arch = {
+        "id": pid,
+        "name": name,
+        "aliases": _aliases(payload.get("aliases") if "aliases" in payload else existing.get("aliases")),
+        "input_dirs": list(payload.get("input_dirs") if "input_dirs" in payload else (existing.get("input_dirs") or [])),
+        "output_root": str(payload.get("output_root") if "output_root" in payload else existing.get("output_root") or "").strip(),
+        "output_folder": str(payload.get("output_folder") if "output_folder" in payload else existing.get("output_folder") or "").strip(),
+        "auto_dir": bool(payload.get("auto_dir") if "auto_dir" in payload else existing.get("auto_dir", False)),
+        "dir_template": str(payload.get("dir_template") if "dir_template" in payload else existing.get("dir_template") or DEFAULT_DIR_TEMPLATE).strip() or DEFAULT_DIR_TEMPLATE,
+        "kind": str(payload.get("kind") if "kind" in payload else existing.get("kind") or "裂变").strip() or "裂变",
+        "name_template": str(payload.get("name_template") if "name_template" in payload else existing.get("name_template") or "").strip(),
+        "settings": settings,
+        "output_dir_saved": str(payload.get("output_dir_saved") if "output_dir_saved" in payload else existing.get("output_dir_saved") or cfg.get("output") or ""),
+        "updated_at": now_iso,
+        "created_at": existing.get("created_at") or now_iso,
+        "last_used_at": existing.get("last_used_at") or "",
+    }
+    if not arch["name_template"]:
+        arch["name_template"] = template_from_project(settings.get("project", ""))
+    return arch
+
+
+def list_projects():
+    """返回档案列表（最近用过的排前面）+ 上次用的档案 id"""
+    data = _load_projects()
+    items = []
+    for pid, a in (data.get("projects") or {}).items():
+        if not isinstance(a, dict):
+            continue
+        auto_out = compute_output_dir(a) if (a.get("auto_dir") and (a.get("output_root") or a.get("output_folder"))) else ""
+        items.append({
+            "id": pid, "name": a.get("name", ""), "aliases": list(a.get("aliases") or []),
+            "input_dirs": list(a.get("input_dirs") or []),
+            "output_root": a.get("output_root", ""), "output_folder": a.get("output_folder", ""),
+            "auto_dir": bool(a.get("auto_dir")), "dir_template": a.get("dir_template") or DEFAULT_DIR_TEMPLATE,
+            "kind": a.get("kind") or "裂变", "name_template": a.get("name_template", ""),
+            "settings": dict(a.get("settings") or {}),
+            "output_dir_saved": a.get("output_dir_saved", ""),
+            "updated_at": a.get("updated_at", ""), "last_used_at": a.get("last_used_at", ""),
+            "auto_output": auto_out,
+        })
+    items.sort(key=lambda x: (x.get("last_used_at") or "", x.get("updated_at") or ""), reverse=True)
+    return {"projects": items, "last_active": data.get("last_active") or ""}
+
+
+def save_archive(payload, pid=None):
+    """新建或修改一条项目档案，返回保存后的档案"""
+    data = _load_projects()
+    projects = data.setdefault("projects", {})
+    if not pid:
+        pid = payload.get("id") or ("p" + uuid.uuid4().hex[:8])
+    existing = projects.get(pid) if isinstance(projects.get(pid), dict) else None
+    arch = _archive_record(pid, payload or {}, existing)
+    if not arch["name"]:
+        raise ValueError("档案名不能为空")
+    projects[pid] = arch
+    _save_projects(data)
+    return arch
+
+
+def delete_archive(pid):
+    data = _load_projects()
+    if pid in (data.get("projects") or {}):
+        data["projects"].pop(pid, None)
+        if data.get("last_active") == pid:
+            data["last_active"] = ""
+        _save_projects(data)
+        return True
+    return False
+
+
+def apply_archive(pid, now=None):
+    """套用档案：返回展开后的当前设置（日期按今天生成）、素材目录、输出目录"""
+    now = now or datetime.now()
+    data = _load_projects()
+    a = (data.get("projects") or {}).get(pid)
+    if not isinstance(a, dict):
+        raise KeyError("档案不存在")
+    cfg = dict(a.get("settings") or {})
+    project = expand_template(a.get("name_template") or "", now)
+    if not project:
+        project = expand_template(cfg.get("project", ""), now)
+    cfg["project"] = project
+    auto_dir = bool(a.get("auto_dir"))
+    if auto_dir and (a.get("output_root") or a.get("output_folder")):
+        cfg["output"] = compute_output_dir(a, now)
+    else:
+        cfg["output"] = a.get("output_dir_saved") or cfg.get("output") or ""
+    a["last_used_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
+    data["last_active"] = pid
+    _save_projects(data)
+    return {"id": pid, "cfg": cfg, "dirs": list(a.get("input_dirs") or []),
+            "project": project, "output": cfg["output"], "auto_dir": auto_dir,
+            "name_template": a.get("name_template", "")}
+
+
+def _norm_text(s):
+    """比对文件名 / 文件夹名用：NFKC + 去空白 + casefold（保留数字）"""
+    s = unicodedata.normalize("NFKC", str(s or ""))
+    s = re.sub(r"\s+", "", s)
+    return s.casefold()
+
+
+def _file_text(f, base_dir):
+    """素材的比对文字：相对素材目录的路径（含子文件夹名和文件名）+ 文件名本身"""
+    try:
+        rel = os.path.relpath(f, base_dir)
+    except Exception:
+        rel = os.path.basename(f)
+    return _norm_text(rel), os.path.basename(f)
+
+
+def precheck_generate(cfg, dirs, project_id="", now=None):
+    """生成前检查：日期、素材是否串项目、输出目录；全部返回给界面提示。
+
+    判断素材属于哪个项目，看的是「文件名 + 所在子文件夹名」里出现的项目名称 / 别名
+    （取自项目档案，不写死任何项目）。一条素材命中多个词时，取最长的那个词为准。
+    """
+    now = now or datetime.now()
+    proj = str(cfg.get("project", "") or "")
+    date_fix = date_mismatch_info(proj, now)
+    data = _load_projects()
+    arch = None
+    if project_id:
+        arch = (data.get("projects") or {}).get(project_id)
+        if not isinstance(arch, dict):
+            arch = None
+    if arch is None:
+        arch = resolve_archive(proj, data)
+    own_terms = sorted((t for t in _project_identity_terms(arch) if t), key=len, reverse=True) if arch else []
+    others = []
+    for a2 in (data.get("projects") or {}).values():
+        if not isinstance(a2, dict) or (arch and a2.get("id") == arch.get("id")):
+            continue
+        ts = sorted((t for t in _project_identity_terms(a2) if t), key=len, reverse=True)
+        if ts:
+            others.append((a2, ts))
+
+    sources, warnings = [], []
+    total_files = 0
+    own_cnt, own_samples = {}, {}
+    foreign = {}      # (archive_name, term) -> {"count","samples","archive"}
+    unknown_cnt, unknown_samples = 0, []
+
+    for d in (dirs or []):
+        exists = os.path.exists(d)
+        base = os.path.dirname(os.path.abspath(d)) if os.path.isfile(d) else os.path.abspath(d)
+        files = scan_files_with_cache([d]) if exists else []
+        cnt = len(files) if exists else 0
+        total_files += cnt
+        tag_cnt, tag_samples = {}, {}
+
+        def _bump(dct, key, name, cap=3):
+            _it = dct.setdefault(key, {"count": 0, "samples": []})
+            _it["count"] += 1
+            if len(_it["samples"]) < cap and name not in _it["samples"]:
+                _it["samples"].append(name)
+
+        for f in files:
+            txt, name = _file_text(f, base)
+            # 命中候选： (词长, 是否自己项目, 词, 档案名)
+            hits = []
+            for t in own_terms:
+                if t in txt:
+                    hits.append((len(t), 1, t, arch.get("name", "") if arch else ""))
+                    break
+            for a2, ts in others:
+                for t in ts:
+                    if t in txt:
+                        hits.append((len(t), 0, t, a2.get("name", "")))
+                        break
+            if hits:
+                hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                _l, is_own, term, arch_name = hits[0]
+                if is_own:
+                    _bump(own_cnt, term, name)
+                    _bump(tag_samples, term, name)
+                    _bump(tag_cnt, term, name)
+                else:
+                    ft = foreign.setdefault((arch_name, term),
+                                            {"count": 0, "samples": [], "archive": arch_name})
+                    ft["count"] += 1
+                    if len(ft["samples"]) < 4 and name not in ft["samples"]:
+                        ft["samples"].append(name)
+                    _bump(tag_samples, term, name)
+            else:
+                unknown_cnt += 1
+                if len(unknown_samples) < 6 and name not in unknown_samples:
+                    unknown_samples.append(name)
+
+        sources.append({
+            "path": d, "exists": exists, "count": cnt,
+            "tags": sorted([[t, v["count"]] for t, v in tag_cnt.items()], key=lambda x: -x[1])[:6],
+            "samples": {t: v["samples"] for t, v in tag_samples.items()},
+        })
+
+    # 1) 素材目录不在当前档案登记的素材目录里
+    if arch and (arch.get("input_dirs") or []):
+        allowed = [_norm_path(x) for x in arch["input_dirs"] if x]
+        outside = [s for s in sources if s["exists"] and not any(_is_within(s["path"], a) for a in allowed)]
+        if outside:
+            txt = "这些素材目录不在项目「%s」的档案里：\n" % arch.get("name", "")
+            txt += "\n".join("  · %s（%d 个文件）" % (s["path"], s["count"]) for s in outside[:6])
+            warnings.append({"kind": "source_outside", "text": txt})
+
+    # 2) 文件名 / 文件夹里出现其他项目的名称或别名
+    if foreign:
+        lines = []
+        for (_an, term), info in sorted(foreign.items(), key=lambda x: -x[1]["count"]):
+            lines.append("  · 出现「%s」%d 个（属于项目「%s」）例：%s" % (
+                term, info["count"], info["archive"], "、".join(info["samples"][:2]) or "—"))
+        head = "当前项目是「%s」，但素材的文件名或所在文件夹里出现了别的项目的词：" % (
+            arch.get("name") if arch else "（未建档）")
+        warnings.append({"kind": "source_foreign",
+                         "text": head + "\n" + "\n".join(lines[:8]) +
+                                 "\n如果是同一个项目（例如两个项目共用素材 / 账号），确认无误可继续；否则请把别的项目素材移出素材目录。"})
+
+    # 3) 有档案时：既没出现本项目词、也没出现别的项目词的素材
+    if arch and own_terms and unknown_cnt >= 3 and total_files and unknown_cnt >= total_files * 0.3:
+        warnings.append({
+            "kind": "source_unknown",
+            "text": ("有 %d 个（占 %d/%d）素材的文件名和所在文件夹里都没出现项目「%s」的名称或别名（%s）。\n例：%s\n"
+                     "如果这些确实是本项目的素材（比如放在公共目录、名字里没带项目词），确认后可继续；"
+                     "如果里面有别的项目的素材，请把它移出素材目录，或把它的叫法补进别的项目的档案。"
+                     % (unknown_cnt, unknown_cnt, total_files, arch.get("name", ""),
+                        "、".join((arch.get("aliases") or [])[:4]) or "无别名",
+                        "、".join(unknown_samples[:3]) or "—")),
+        })
+
+    out_dir = str(cfg.get("output", "") or "")
+    return {
+        "ok": True,
+        "today": today_md(now),
+        "project": proj,
+        "date_fix": date_fix,
+        "archive": ({"id": arch.get("id"), "name": arch.get("name")} if arch else None),
+        "sources": sources,
+        "total_files": total_files,
+        "warnings": warnings,
+        "out": {"dir": out_dir, "count": int(cfg.get("count", 0) or 0),
+                "auto_dir": bool(arch and arch.get("auto_dir"))},
+    }
+
+
+def _record_matches_archive(rec, arch):
+    proj = str((rec or {}).get("project") or "")
+    if not proj or not isinstance(arch, dict):
+        return False
+    key = _project_key(proj)
+    if not key:
+        return False
+    akey = _project_key(expand_template(arch.get("name_template") or ""))
+    if akey and key == akey:
+        return True
+    if key == _project_key(arch.get("name", "")):
+        return True
+    terms = _project_identity_terms(arch)
+    tokens = [t for t in re.split(r"[-_/\\\s]+", key) if t]
+    return any(_norm_tag(tok) in terms for tok in tokens)
+
+
+def history_for_cfg(cfg, project_id=""):
+    """取当前任务用的历史 ids 列表；cfg.dedup_by_project=True 时只取同一项目的记录"""
+    records = build_history_records()
+    if not (cfg or {}).get("dedup_by_project"):
+        return [r.get("ids") or [] for r in records]
+    projects = (_load_projects().get("projects") or {})
+    arch = None
+    for aid in (project_id, (cfg or {}).get("profile_id")):
+        if aid and isinstance(projects.get(aid), dict):
+            arch = projects[aid]
+            break
+    if arch is None:
+        arch = resolve_archive((cfg or {}).get("project", ""), {"projects": projects})
+    if arch is None:
+        return [r.get("ids") or [] for r in records]
+    out = []
+    for r in records:
+        if r.get("profile_id"):
+            if r.get("profile_id") == arch.get("id"):
+                out.append(r.get("ids") or [])
+            continue
+        if _record_matches_archive(r, arch):
+            out.append(r.get("ids") or [])
+    log_info("[去重] 按项目「%s」筛选历史：%d / %d 条参与去重" % (
+        arch.get("name", ""), len(out), len(records)))
+    return out
+
 
 # =========================================================
 # ffmpeg / ffprobe 校验
@@ -535,6 +1115,156 @@ def _save_gpu_cache(mode):
         log_info(f"[GPU] 已缓存：{mode}")
     except Exception as e:
         log_info(f"[GPU] 缓存写入失败：{e}")
+
+
+def _diag_capture(cmd, timeout=15):
+    """跑一条诊断命令，返回 (退出码, 合并输出文本)"""
+    try:
+        p = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            creationflags=_NO_WINDOW, timeout=timeout, stdin=subprocess.DEVNULL,
+        )
+        return p.returncode, (p.stdout or b"").decode("utf-8", errors="replace")
+    except Exception as e:
+        return -1, str(e)
+
+
+def diagnose_gpu():
+    """GPU 诊断：逐个用详细日志试编 nvenc/qsv/amf，收集 ffmpeg 构建、驱动版本与报错原文。
+    结果写入 DATA_DIR/gpu_diag.txt，返回 {ok, report, file, hints, encoder}。"""
+    import shutil
+    now = datetime.now()
+    out = []
+    hints = []
+    add = out.append
+    add("旭阳的裂变工具 GPU 诊断报告")
+    add("时间：%s    程序版本：%s" % (now.strftime("%Y-%m-%d %H:%M:%S"), APP_VERSION))
+    add("系统：%s" % (sys.platform,))
+    ffmpeg = resource_path("ffmpeg.exe")
+    add("ffmpeg.exe：%s（%s）" % (ffmpeg, "存在" if os.path.exists(ffmpeg) else "不存在"))
+    ffprobe = resource_path("ffprobe.exe")
+    add("ffprobe.exe：%s（%s）" % (ffprobe, "存在" if os.path.exists(ffprobe) else "不存在"))
+    add("")
+
+    if not os.path.exists(ffmpeg):
+        report = "\n".join(out)
+        hints.append("程序目录里没有 ffmpeg.exe，请先下载组件")
+        return {"ok": False, "report": report, "file": "", "hints": hints, "encoder": GPU_MODE}
+
+    add("── 1. FFmpeg 版本 ──")
+    rc, ver = _diag_capture([ffmpeg, "-version"], 10)
+    for line in [l.strip() for l in ver.splitlines() if l.strip()][:4]:
+        add("  " + line)
+    add("")
+
+    add("── 2. 编码器清单（-encoders） ──")
+    rc, enc_txt = _diag_capture([ffmpeg, "-hide_banner", "-encoders"], 15)
+    low_enc = enc_txt.lower()
+    for name in ("nvenc", "qsv", "amf"):
+        key = "h264_" + name
+        add("  %s：%s" % (key, "在清单里" if key in low_enc else "不在清单里"))
+    add("")
+
+    add("── 3. 显卡 / 驱动（nvidia-smi） ──")
+    smi = shutil.which("nvidia-smi") or os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
+    smi_text = ""
+    if os.path.exists(smi):
+        rc, smi_text = _diag_capture(
+            [smi, "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"], 10)
+        smi_text = smi_text.strip()
+        if rc == 0 and smi_text:
+            for line in smi_text.splitlines()[:6]:
+                add("  " + line.strip())
+        else:
+            add("  运行 nvidia-smi 失败（退出码 %s）：%s" % (rc, smi_text[:200] or "无输出"))
+    else:
+        add("  未找到 nvidia-smi（可能不是 NVIDIA 显卡，或驱动没装全）")
+    add("")
+
+    add("── 4. 逐个编码器试编 0.2 秒（详细日志关键行） ──")
+    all_err = []
+    keys = ("nvenc", "nvencapi", "nvenc api", "driver", "cuda", "openencodesession",
+            "minimum required", "does not support", "error", "failed", "cannot",
+            "compute sm", "supports nvenc", "initialized", "nvcuda", "mfx", "qsv",
+            "amf", "d3d11", "device", "not found", "no such", "invalid", "unable")
+    junk = ("stream mapping", "output #", "input #", "press [q]", "frame=", "size=",
+            "video:", "audio:", "metadata:", "encoder         :", "side data", "chapter")
+    results = {}
+    for name in ("nvenc", "qsv", "amf"):
+        add("")
+        add("  【%s】" % name)
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "verbose", "-y",
+               "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.2:r=30",
+               *_ENCODER_TEST_ARGS[name], "-pix_fmt", "yuv420p", "-f", "null", "-"]
+        rc, txt = _diag_capture(cmd, 20)
+        results[name] = (rc == 0)
+        add("    退出码：%s（%s）" % (rc, "成功" if rc == 0 else "失败"))
+        picked = []
+        for line in txt.splitlines():
+            s = line.strip()
+            low = s.lower()
+            if not s or len(s) > 500 or any(j in low for j in junk):
+                continue
+            if any(k in low for k in keys):
+                if s not in picked:
+                    picked.append(s)
+        if rc != 0:
+            all_err.append(txt)
+        for line in picked[:16]:
+            add("    " + line)
+        if not picked and rc != 0:
+            tail = [l.strip() for l in txt.splitlines() if l.strip()][-6:]
+            for line in tail:
+                add("    " + line[:300])
+    add("")
+
+    low_all = "\n".join(all_err).lower()
+    if results.get("nvenc"):
+        hints.append("nvenc 试编通过：当前 ffmpeg 的 GPU 编码在这里可用。如果界面还是显示 CPU，请把这份报告发回。")
+    else:
+        m = re.search(r"minimum required nvidia driver[^\r\n]*", low_all)
+        m2 = re.search(r"driver does not support the required nvenc api version[^\r\n]*", low_all)
+        if m or m2 or "nvenc api version" in low_all:
+            detail = (m.group(0) if m else "") or (m2.group(0) if m2 else "")
+            hints.append("当前 ffmpeg 构建的 nvenc 要求更高的 NVIDIA 驱动（原文：%s）。旧版 ffmpeg 能用说明显卡和驱动本身没问题，是这份构建要求更高——可以更新 NVIDIA 驱动，或在界面点「重新下载 FFmpeg 组件」换装 9.0.2 后再诊断。" % (detail.strip()[:160] or "nvenc API version 不满足"))
+        if "nvcuda" in low_all or "cannot load nvcuda" in low_all:
+            hints.append("ffmpeg 加载不了 nvcuda.dll：NVIDIA 驱动安装不完整、被安全软件拦截，或设备管理器里显卡被禁用。")
+        if "no nvenc capable devices" in low_all or "no capable devices" in low_all or "cannot find any nvenc" in low_all:
+            hints.append("系统里找不到支持 NVENC 的显卡：可能是显卡不支持/驱动异常，或当前跑在远程桌面/虚拟显卡下。")
+            if not (results.get("qsv") or results.get("amf")):
+                hints.append("如果用的是老显卡（如 GTX 10 系以前），NVENC 可能本身不支持，用 CPU 编码即可。")
+        if not hints:
+            hints.append("三个硬件编码器试编都没通过，具体原因看上面每段的报错原文；把这份报告发回来进一步判断。")
+    if not results.get("nvenc") and results.get("qsv"):
+        hints.append("nvenc 不可用但 qsv 可用：如果驱动没法升级，可以先看 Intel 核显编码是否够用。")
+
+    add("── 5. 当前程序记录 ──")
+    add("  GPU_MODE：%s" % GPU_MODE)
+    try:
+        add("  config.gpu_encoder：%s" % (_load_config().get("gpu_encoder"),))
+    except Exception:
+        pass
+    add("")
+    add("── 结论提示 ──")
+    for h in hints:
+        add("  · " + h)
+    report = "\n".join(out)
+    path = os.path.join(DATA_DIR, "gpu_diag.txt")
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(report + "\n")
+    except Exception as e:
+        log_error("[GPU] 诊断报告写入失败：%s" % e)
+        path = ""
+    try:
+        log_info("[GPU] 诊断完成：nvenc=%s qsv=%s amf=%s；提示：%s" % (
+            results.get("nvenc"), results.get("qsv"), results.get("amf"), " / ".join(hints)))
+    except Exception:
+        pass
+    return {"ok": True, "report": report, "file": path, "hints": hints, "encoder": GPU_MODE}
+
 
 GPU_MODE = detect_gpu_encoder()
 log_info(f"[编码器] 检测完成，当前使用：{GPU_MODE}")
@@ -1626,11 +2356,12 @@ def estimate_capacity(mats, cfg, dynamic_max_use=None):
 HISTORY_MAX_LINES = 50000  # 最多保留条数
 
 def save_history(ids, *, project="", stitch="", fmt="", segs=0, seg_types="",
-                 authors=None, author_stats=None):
+                 authors=None, author_stats=None, profile_id=""):
     """追加单条记录（JSONL），超过上限时截断旧记录。
     格式：{"ts":..., "project":..., "stitch":..., "fmt":..., "segs":..., "seg_types":...,
-          "authors":[...], "author_stats":{作者:{分类:次数}}, "ids":[...]}
+          "authors":[...], "author_stats":{作者:{分类:次数}}, "ids":[...], "profile_id":...}
     authors/author_stats 用于制作人贡献统计、月度排行、爆款归因、绩效考核。
+    profile_id 是项目档案 id（套用档案生成时记下，供「去重按项目分开」筛选）。
     """
     record = {
         "ts":           datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -1643,6 +2374,8 @@ def save_history(ids, *, project="", stitch="", fmt="", segs=0, seg_types="",
         "author_stats": author_stats or {},
         "ids":          list(ids),
     }
+    if profile_id:
+        record["profile_id"] = profile_id
     new_line = json.dumps(record, ensure_ascii=False)
     # 检查行数，超限时截断
     if os.path.exists(history_file):
@@ -2843,7 +3576,16 @@ def run(cfg, stop_event=None, precomputed=None):
         # 预先加载历史数据（供 build_combos 计算曝光率）
         # =================================================
 
-        history_data_raw = build_history_data_raw()
+        # 去重用的历史：默认全部历史；勾了「去重只算同一项目的记录」按项目档案筛选
+        _hist_profile_id = str(cfg.get("profile_id") or "")
+        if not _hist_profile_id:
+            try:
+                _arch_hit = resolve_archive(cfg.get("project", ""))
+                if _arch_hit:
+                    _hist_profile_id = str(_arch_hit.get("id") or "")
+            except Exception:
+                _hist_profile_id = ""
+        history_data_raw = history_for_cfg(cfg)
 
         # 复用 start() 预扫描结果，避免重复扫描+probe
         _prescan_files = cfg.pop("_prescan_files", None)
@@ -3138,6 +3880,7 @@ def run(cfg, stop_event=None, precomputed=None):
                 seg_types = _seg_type_str,
                 authors      = authors,
                 author_stats = author_stats,
+                profile_id   = _hist_profile_id,
             )
 
             # 成功日志：显示本条素材结构
