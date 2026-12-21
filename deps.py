@@ -34,6 +34,7 @@
 可以用环境变量 FISSION_FFMPEG_URL 或程序目录下 ffmpeg_source.txt 指定自建镜像（单个 zip，含两个 exe）。
 """
 
+import errno
 import hashlib
 import os
 import re
@@ -618,6 +619,30 @@ def _extract_single_tool(zip_path, out_path):
     os.replace(tmp, out_path)
 
 
+def _replace_file(src, dst):
+    """把 src 换成 dst。Windows 的 os.replace 不能跨卷（临时目录在 C:、程序目录在 F: 时报
+    WinError 17「系统无法将文件移到不同的磁盘驱动器」）——跨卷时先复制到 dst 同目录的 .new
+    临时文件，再同卷原子替换；同卷仍走一次 os.replace。"""
+    try:
+        os.replace(src, dst)
+        return
+    except OSError as e:
+        cross = (getattr(e, "winerror", None) == 17) or (e.errno == errno.EXDEV)
+        if not cross:
+            raise
+    tmp = dst + ".new"
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _extract_wheel_ffmpeg(wheel_path, out_path):
     """兼容旧调用：从 wheel 里取出 ffmpeg.exe 写到 out_path"""
     _extract_single_tool(wheel_path, out_path)
@@ -667,7 +692,7 @@ def _try_legacy_ffmpeg(target_dir, on_change, curl, guard_limit, guard_time, det
                 st, dt = _nvenc_probe(stage)
                 if st != "ok":
                     raise RuntimeError("该档 nvenc 试编未通过（%s）" % ((dt or st or "原因未明")[:160]))
-                os.replace(stage, os.path.join(target_dir, "ffmpeg.exe"))
+                _replace_file(stage, os.path.join(target_dir, "ffmpeg.exe"))
                 _log("[下载] 旧驱动兜底成功：已换用兼容旧驱动的 ffmpeg %s（%s，nvenc 试编通过）" % (
                     version, _display(c)))
                 return version
@@ -989,11 +1014,13 @@ def _worker(target_dir, on_change):
 
             # 显卡编码兼容性：主 ffmpeg 的 nvenc 若要求更高驱动，逐档换用更老的 ffmpeg 并试编
             legacy_ver = ""
+            legacy_tried = False
             try:
                 nv_st, nv_dt = _nvenc_probe(os.path.join(target_dir, "ffmpeg.exe"))
             except Exception:
                 nv_st, nv_dt = "na", ""
             if nv_st == "driver":
+                legacy_tried = True
                 _set(on_change, phase="probing",
                      message="当前显卡驱动较旧，正在自动换用兼容旧驱动的 FFmpeg 版本…")
                 legacy_ver = _try_legacy_ffmpeg(target_dir, on_change, curl, guard_limit, guard_time, nv_dt)
@@ -1001,7 +1028,12 @@ def _worker(target_dir, on_change):
                     _log("[下载] 兼容旧驱动的 ffmpeg 各档都未成功，保留当前版本（显卡编码不可用时用 CPU）")
 
             took = time.time() - attempt_t0
-            done_msg = ("组件已就绪（已换用兼容旧驱动的 FFmpeg %s）" % legacy_ver) if legacy_ver else "组件已就绪"
+            if legacy_ver:
+                done_msg = "组件已就绪（已换用兼容旧驱动的 FFmpeg %s）" % legacy_ver
+            elif legacy_tried:
+                done_msg = "组件已就绪，但兼容旧驱动的 FFmpeg 没换成（仍用 CPU 编码，原因见下载日志）"
+            else:
+                done_msg = "组件已就绪"
             _log("[下载] 成功：%s（%.1f MB，用时 %.1fs，均速 %.0f KB/s）%s" % (
                 _display(c), (dl or 0) / 1048576.0, took, (dl or 0) / 1024.0 / max(0.1, took),
                 ("；最终 ffmpeg %s" % legacy_ver) if legacy_ver else ""))
