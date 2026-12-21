@@ -20,13 +20,16 @@
   4. gyan.dev 官方构建        essentials 版（约 119 MB，单 zip 含两个 exe）
 
 下完先试编 0.2 秒 nvenc：若报「minimum required nvidia driver / nvenc api version」，
-说明这份构建的 NVENC 要求比本机显卡驱动新，按 LEGACY_SOURCES 逐档换用更老、
-驱动门槛更低的构建（ffmpeg 7.1 → 6.1.1 → 4.2.2，越往后构建越老、要求的驱动门槛越低），
+说明这份构建的 NVENC 要求比本机显卡驱动新，按 LEGACY_SOURCES 逐档换用兼容旧驱动的构建：
+  1) ffmpeg 2026-01-26（GyanD 同提交构建，与 V13 自带 ffmpeg 同代；运行时按驱动支持的 NVENC 接口版本自动向下兼容）
+  2) ffmpeg 7.1（国内镜像 wheel）
+  3) ffmpeg 4.2.2（国内镜像 wheel，最后兜底）
 每一档都单独下载并试编 nvenc，哪一档通过就替换 ffmpeg.exe（ffprobe 沿用主源的），全不通过则保留主版本。
 老版 ffmpeg（4.2.2）的 nvenc 不认 p4 preset，参数由 nvenc_args() 按构建自动切换。
 
-其中 GitHub 上的两个源会自动多出一组「gh-proxy 镜像」线路（镜像地址 = gh-proxy.com/ + 原始地址），
-测速探针会把它和源站、直连/代理一起比，哪个快走哪个；镜像挂了/慢了自动落回源站。
+其中 GitHub 地址会自动多出几条加速镜像线路（镜像地址 = 镜像前缀 + 原始地址：gh-proxy.org、ghproxy.net、gh-proxy.com），
+测速探针会把它们和源站、直连/代理一起比，哪个快走哪个；镜像挂了/慢了自动落回源站/下一条。
+下载中途持续低于阈值会中止换线；最后一条线路也设有放宽的失速中止（<50KB/s 持续 30 秒），不会无限挂住。
 
 可以用环境变量 FISSION_FFMPEG_URL 或程序目录下 ffmpeg_source.txt 指定自建镜像（单个 zip，含两个 exe）。
 """
@@ -81,15 +84,26 @@ SOURCES = [
 
 # 旧显卡驱动兜底：新版 ffmpeg 的 nvenc 对 NVIDIA 驱动版本有门槛
 # （实测 gyan 9.0.2 构建要求驱动 ≥610.00，旧驱动上 nvenc 直接报 minimum required nvidia driver）。
-# 主源下载完会先试编一次 nvenc：报驱动要求不够就按下面顺序逐档换用更老、门槛更低的构建，
-# 每一档都「下载 → 解包单独试编 0.2 秒 nvenc → 通过才替换 ffmpeg.exe（ffprobe 沿用主源下的）」，
-# 不通过就继续下一档；全部不通过则保留主版本（显卡编码不可用时用 CPU）。
-# 只固守一档不够：旧驱动可能连 7.1 也过不了（工作机实测重下后仍报同样错）。
-# 顺序＝构建从新到旧，NVENC 要求的驱动门槛逐档降低（8.0.1 已去掉：它比 7.1 还新，7.1 被驱动拒绝时它必然也被拒）：
-#  1) ffmpeg 7.1        ← imageio-ffmpeg 0.6.0 wheel（31 MB，清华 + 腾讯镜像；preset p4）
-#  2) ffmpeg 6.1.1      ← GyanD GitHub Release essentials zip（87 MB）
+# 主源下载完会先试编一次 nvenc：报驱动要求不够就按下面顺序逐档换用，每档都「下载 → 解包单独试编
+# 0.2 秒 nvenc → 通过才替换 ffmpeg.exe（ffprobe 沿用主源下的）」，不通过继续下一档；全部不通过保留主版本。
+# 顺序：
+#  1) ffmpeg 2026-01-26 ← GyanD GitHub Release「2026-01-26-git-fe0813d6e2」essentials zip（108 MB）
+#                        与 V13 自带 ffmpeg（同提交 full_build）同代：工作机实测 V13/V12 这份旧驱动能正常用，
+#                        因为 2026-01 的代码按驱动支持的 NVENC 接口版本自动向下兼容（二进制里已无写死的
+#                        "最低驱动 551.76" 这类映射表），而 7.1 wheel 里写死了 551.76，旧驱动直接被拒。
+#  2) ffmpeg 7.1        ← imageio-ffmpeg 0.6.0 wheel（31 MB，清华 + 腾讯镜像）
 #  3) ffmpeg 4.2.2      ← imageio-ffmpeg 0.5.1 wheel（23 MB，清华 + 腾讯镜像；老版 preset 不认 p4，参数见 nvenc_args()）
+# 已去掉 6.1.1：GitHub 87MB 整包在国内常下不动，且比 2026-01 更老、兼容性不如第 1 档。
 LEGACY_SOURCES = [
+    {
+        "kind": "zip",
+        "version": "2026-01-26",
+        "name": "GyanD / GitHub Releases 2026-01-26（与 V13 同款构建）",
+        "label": "ffmpeg 2026-01-26 essentials（与 V13 同款构建，约 108 MB）",
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/2026-01-26-git-fe0813d6e2/ffmpeg-2026-01-26-git-fe0813d6e2-essentials_build.zip",
+        "sha256": "53d675939066e66bff0e2e9aa69d5573caac227d8c934bd6059600225d7a4d7b",
+        "size_hint": 108335350,
+    },
     {
         "kind": "wheel",
         "version": "7.1",
@@ -101,14 +115,6 @@ LEGACY_SOURCES = [
         ],
         "sha256": "02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a",
         "size_hint": 31246824,
-    },
-    {
-        "kind": "zip",
-        "version": "6.1.1",
-        "name": "GyanD / GitHub Releases 6.1.1",
-        "label": "ffmpeg 6.1.1 essentials（约 87 MB）",
-        "url": "https://github.com/GyanD/codexffmpeg/releases/download/6.1.1/ffmpeg-6.1.1-essentials_build.zip",
-        "size_hint": 87520045,
     },
     {
         "kind": "wheel",
@@ -127,6 +133,8 @@ LEGACY_SOURCES = [
 # GitHub 下载加速镜像（前缀式：镜像地址 = 前缀 + 原始 GitHub 地址）
 # 只对 https://github.com/ 开头的地址生效；镜像不通或慢时，测速探针会把流量排回源站
 GITHUB_MIRRORS = [
+    ("gh-proxy.org 镜像", "https://gh-proxy.org/"),
+    ("ghproxy.net 镜像", "https://ghproxy.net/"),
     ("gh-proxy 镜像", "https://gh-proxy.com/"),
 ]
 
@@ -134,6 +142,9 @@ _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XuyangFissionToolsDownloader/1.
 _TARGET_FILES = ("ffmpeg.exe", "ffprobe.exe")
 _PROBE_SECONDS = 2.5
 _PROBE_BYTES = 4 * 1024 * 1024  # 每个候选最多拉 4MB（2.5 秒内拉多少算多少），避免只测到首包突发
+# 最后一条下载线路的失速中止阈值（bytes/s、秒）：低于它持续这么久就中止，避免网络卡死时无限等待
+_LAST_STALL_LIMIT = 50 * 1024
+_LAST_STALL_TIME = 30
 
 _STATE_LOCK = threading.Lock()
 _STATE = {
@@ -291,6 +302,7 @@ def _candidates(sources=None):
                         c["sha256"] = s.get("sha256", "")
                     elif s.get("kind") == "zip":
                         c["kind"] = "zip"
+                        c["sha256"] = s.get("sha256", "")
                     out.append(c)
     return out
 
@@ -811,7 +823,13 @@ def _download_with_curl(c, zip_path, curl, total, on_change, guard=False,
         # 这里不加 --retry：否则中止后还会在同一个慢源上白等重试。
         cmd += ["--speed-limit", str(int(guard_limit)), "--speed-time", str(int(guard_time))]
     else:
-        cmd += ["--retry", "2", "--retry-delay", "2"]
+        # 最后一条线路也必须有失速中止：之前这里不限速，curl 遇到网络卡住（0 字节不动）会一直挂到天荒地老
+        # （工作机实测卡在「正在下载 FFmpeg 6.1.1（第 2/3 档）…」不动）。放宽到 <50KB/s 持续 30 秒才中止，
+        # 慢但在走的下载不受影响。
+        stall_limit = min(int(guard_limit), _LAST_STALL_LIMIT)
+        stall_time = max(int(guard_time), _LAST_STALL_TIME)
+        cmd += ["--speed-limit", str(stall_limit), "--speed-time", str(stall_time),
+                "--retry", "2", "--retry-delay", "2"]
     cmd += _curl_proxy_args(c)
     cmd.append(c["url"])
     proc = subprocess.Popen(

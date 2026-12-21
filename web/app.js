@@ -1472,7 +1472,7 @@ function showToolsOverlay(st) {
   $('tools-error').classList.add('hidden');
   $('tools-progress').classList.add('hidden');
   if (st && st.dir) {
-    $('tools-hint').textContent = `保存位置：${st.dir}。也可以手动下载后把 ffmpeg.exe、ffprobe.exe 放到该目录，再点「重新检测」。`;
+    $('tools-hint').textContent = `保存位置：${st.dir}。电脑里有旧版程序目录（如 V13 文件夹）就点「用本机已有的 FFmpeg」选它，里面自带的 ffmpeg.exe / ffprobe.exe 会先试编再复用，不用下载；也可以手动下载后把两个文件放到该目录，再点「重新检测」。`;
   }
   if (st && st.state && st.state.phase && st.state.phase !== 'idle' && st.state.phase !== 'error') {
     renderToolsProgress(st.state);
@@ -1571,6 +1571,37 @@ async function recheckTools() {
   const errBox = $('tools-error');
   errBox.textContent = (r && (r.message || ('缺少：' + (r.missing || []).join('、')))) || '没有检测到 ffmpeg.exe / ffprobe.exe';
   errBox.classList.remove('hidden');
+}
+
+// 用本机已有的 FFmpeg（选旧版本程序目录）：后端先试编 nvenc，能用再复制覆盖
+async function importLocalTools() {
+  if (TOOLS_BUSY) return false;
+  let r = null;
+  try { r = await W().import_local_tools(); } catch (e) { r = { ok: false, message: String(e) }; }
+  if (!r || r.canceled) return false;
+  if (r.ok) {
+    const enc = r.encoder || 'cpu';
+    const msg = '已换用本机 FFmpeg' + (r.version ? '：' + r.version : '') + '（当前编码器：' + enc + '）';
+    if (!TOOLS_OK || !$('tools-overlay').classList.contains('hidden')) {
+      await finishTools(enc);
+      toast(msg);
+    } else {
+      try { renderEncoder(enc); } catch (e) {}
+      toast(msg);
+    }
+    return true;
+  }
+  const msg = r.message || '导入失败';
+  const ov = $('tools-overlay');
+  if (ov && !ov.classList.contains('hidden')) {
+    $('tools-title').textContent = '没有换用这份 FFmpeg';
+    const box = $('tools-error');
+    box.textContent = msg;
+    box.classList.remove('hidden');
+  } else {
+    toast(msg, 'warn');
+  }
+  return false;
 }
 
 /* ---------------- 保存（防抖） ---------------- */
@@ -1874,7 +1905,8 @@ async function openGpuDiag() {
     <pre class="gpu-report">${esc((r && r.report) || '')}</pre>
     <div class="hint">${r && r.file ? '完整报告已保存：' + esc(r.file) : '报告没有保存到文件'}${r && r.encoder ? ' · 当前编码器：' + esc(r.encoder) : ''}。把这份报告发给作者即可定位原因。</div>
     <div class="dlg-actions">
-      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（优先国内镜像 9.0.2，下载前自动测速；下完自动试编 nvenc，驱动偏旧会自动按 ffmpeg 7.1 → 6.1.1 → 4.2.2 逐档换用兼容旧驱动的版本（每档先试编，通过才换）；进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
+      <button id="gpu-redl" data-tip="重新下载并覆盖程序目录里的 ffmpeg.exe / ffprobe.exe（国内镜像 + GitHub Releases，下载前自动测速；下完自动试编 nvenc，驱动偏旧会自动按 ffmpeg 2026-01-26（与 V13 同款构建）→ 7.1 → 4.2.2 逐档换用兼容旧驱动的版本（每档先试编，通过才换）；进度就在界面上）">重新下载并覆盖 FFmpeg 组件</button>
+      <button id="gpu-local" class="ghost" data-tip="电脑里有旧版（V13/V12 等）程序目录的话，选那个文件夹：里面自带的 ffmpeg.exe / ffprobe.exe 会先试编 nvenc，能用就复制过来，不用下载">用本机已有的 FFmpeg…</button>
       <button id="gpu-recheck" class="ghost" data-tip="不清缓存重新跑一次编码器试编，看现在能不能用 GPU">重新检测编码器</button>
       <button id="gpu-dir" class="ghost">打开数据目录</button>
       <button id="gpu-close">关闭</button>
@@ -1882,6 +1914,7 @@ async function openGpuDiag() {
   body.innerHTML = html;
   $('gpu-close').onclick = closeDialog;
   $('gpu-dir').onclick = () => W().open_data_dir();
+  $('gpu-local').onclick = async () => { if (await importLocalTools()) { closeDialog(); openGpuDiag(); } };
   $('gpu-recheck').onclick = async () => {
     let x = null;
     try { x = await W().recheck_tools(); } catch (e) { x = { ok: false, message: String(e) }; }
@@ -2124,6 +2157,7 @@ function bind() {
 
   $('btn-tools-download').onclick = startToolsDownload;
   $('btn-tools-recheck').onclick = recheckTools;
+  $('btn-tools-local').onclick = () => importLocalTools();
   $('btn-tools-dir').onclick = () => W().open_tools_dir();
 
   initDropZone();

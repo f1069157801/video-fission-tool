@@ -8,6 +8,7 @@ V13 网页界面桥接层
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,12 @@ _stop_event = threading.Event()
 _cw_proc = None          # AI 文案中心子进程
 
 CHANGELOG = [
+    ("V14.1.3", "2026-12-22", [
+        "旧驱动兜底第一档换成与 V13 同款的 2026-01-26 构建（GyanD 同提交 essentials zip，108 MB）：这份 ffmpeg 运行时按显卡驱动支持的 NVENC 接口版本自动向下兼容，旧驱动机器上能正常做 GPU 编码；原第二档 7.1（写死最低驱动 551.76）和最后兜底 4.2.2 保留，去掉国内常下不动的 6.1.1 档；GPU 诊断提示同步更新",
+        "GitHub 下载镜像从 1 个加到 3 个（gh-proxy.org、ghproxy.net、gh-proxy.com），下载前统一下载测速、按预计耗时选线，镜像慢/挂了自动落回源站或下一条",
+        "修复下载卡死：最后一条线路原来不做失速判定，网络卡住（0 字节不动）时 curl 会一直挂着（实测卡在「正在下载兼容旧驱动的 FFmpeg 6.1.1（第 2/3 档）…」不动）；现在最后一条线路也有放宽的失速中止（<50KB/s 持续 30 秒即中止），卡住就换下一线路/下一档，不会无限等待",
+        "新增「用本机已有的 FFmpeg」：下载遮罩和 GPU 诊断里都可以选一个已有 ffmpeg.exe / ffprobe.exe 的文件夹（例如旧版 V13 程序目录），先对那份 ffmpeg 试编 nvenc，能用就复制到程序目录并切回 GPU 编码，不用重新下载",
+    ]),
     ("V14.1.2", "2026-12-20", [
         "旧驱动换 FFmpeg 从「只换 7.1 一档」改为逐档兜底：7.1 → 6.1.1 → 4.2.2（越往后构建越老、要求的显卡驱动门槛越低），每档都是下载 → 解包 → 单独试编 nvenc → 通过才替换 ffmpeg.exe（ffprobe 沿用主源），7.1 过不了会继续试 6.1.1、4.2.2；全部不过则保留当前版本并在日志写明原因",
         "nvenc 编码/试编参数按 ffmpeg 构建自动切换：ffmpeg 4.4+ 用 -preset p4 -tune hq，4.2.2 这类老版用 -preset medium（老版不认 p4，传 p4 会直接报 Unable to parse option value；降级判定的关键字同步补上这类报错）",
@@ -1141,6 +1148,66 @@ class Api:
 
         ok = deps.start_download(target, _on_change)
         return {"ok": ok, "state": deps.get_state()}
+
+    def import_local_tools(self):
+        """用本机已有的 ffmpeg.exe / ffprobe.exe（例如旧版 V13/V12 程序目录里自带的）：
+        选文件夹 → 先对那份 ffmpeg 试编 nvenc → 能跑才复制到程序目录（覆盖）→ 重新检测编码器。"""
+        try:
+            r = _window.create_file_dialog(webview.FileDialog.FOLDER) or []
+        except Exception as e:
+            return {"ok": False, "message": "打开选择框失败：%s" % e}
+        if not r:
+            return {"ok": False, "canceled": True}
+        src = str(r[0])
+        pair = None
+        for d in (src, os.path.join(src, "bin")):
+            ff, fp = os.path.join(d, "ffmpeg.exe"), os.path.join(d, "ffprobe.exe")
+            if os.path.isfile(ff) and os.path.isfile(fp):
+                pair = (ff, fp)
+                break
+        if not pair:
+            return {"ok": False, "message": "这个文件夹里没有同时找到 ffmpeg.exe 和 ffprobe.exe（选旧版程序目录，例如 V13 文件夹）"}
+        ff, fp = pair
+        st, dt = "na", ""
+        try:
+            st, dt = deps._nvenc_probe(ff)
+        except Exception as e:
+            st, dt = "bad", str(e)
+        if st in ("driver", "bad"):
+            why = "要求更高的显卡驱动" if st == "driver" else "显卡编码试编失败"
+            return {"ok": False, "message": "这份 FFmpeg 不能用（%s：%s）" % (why, (dt or "").strip()[:160])}
+        target = os.path.dirname(core.resource_path("ffmpeg.exe"))
+        try:
+            os.makedirs(target, exist_ok=True)
+            for s, name in ((ff, "ffmpeg.exe"), (fp, "ffprobe.exe")):
+                dst = os.path.join(target, name)
+                if os.path.realpath(s) != os.path.realpath(dst):
+                    tmp = dst + ".importing"
+                    shutil.copy2(s, tmp)
+                    os.replace(tmp, dst)
+        except Exception as e:
+            return {"ok": False, "message": "复制失败（文件可能被占用，先关掉正在运行的生成任务再试）：%s" % e}
+        ok, why = deps.verify_tools(target)
+        if not ok:
+            return {"ok": False, "message": "复制后的组件无法运行：%s" % why}
+        ver = ""
+        try:
+            p = subprocess.run([os.path.join(target, "ffmpeg.exe"), "-hide_banner", "-version"],
+                               capture_output=True, timeout=20, creationflags=deps._no_window(),
+                               env=deps._clean_env())
+            lines = ((p.stdout or b"") + (p.stderr or b"")).decode("utf-8", "replace").splitlines()
+            ver = lines[0].strip() if lines else ""
+        except Exception:
+            ver = ""
+        try:
+            enc = core.refresh_tools_status()
+        except Exception:
+            enc = getattr(core, "GPU_MODE", "cpu")
+        try:
+            logger.log_info("[组件] 已用本机 FFmpeg 覆盖：%s（nvenc 试编 %s）→ 当前编码器 %s" % (ver[:120], st, enc))
+        except Exception:
+            pass
+        return {"ok": True, "encoder": enc, "version": ver, "nvenc": st}
 
     def recheck_tools(self):
         """手动放入 ffmpeg.exe / ffprobe.exe 后点「重新检测」"""

@@ -284,10 +284,11 @@
     <div id="tools-error" class="tools-error hidden"></div>
     <div class="tools-actions">
       <button id="btn-tools-download" class="primary">下载 FFmpeg 组件</button>
+      <button id="btn-tools-local" class="ghost" data-tip="如果电脑里有旧版（V13/V12 等）程序目录，里面自带的 ffmpeg.exe / ffprobe.exe 可以直接复用：选那个文件夹即可，不用重新下载">用本机已有的 FFmpeg</button>
       <button id="btn-tools-recheck" class="ghost">重新检测</button>
       <button id="btn-tools-dir" class="ghost" data-tip="打开程序目录，可手动把 ffmpeg.exe、ffprobe.exe 放进去">打开程序目录</button>
     </div>
-    <div class="tools-hint" id="tools-hint">下载源：BtbN / GitHub Releases、GyanD / GitHub Releases、gyan.dev 官方构建（下载前自动测速选最快线路）。显卡驱动较旧时，会自动按 ffmpeg 7.1 → 6.1.1 → 4.2.2 逐档换用门槛更低的旧版（国内镜像 + GitHub Releases，每档先试编 nvenc，通过才换）。也可以自己下载后把 ffmpeg.exe 和 ffprobe.exe 放到程序目录，再点「重新检测」。</div>
+    <div class="tools-hint" id="tools-hint">下载源：BtbN / GitHub Releases、GyanD / GitHub Releases、gyan.dev 官方构建（下载前自动测速选最快线路，GitHub 地址走多条国内加速镜像）。显卡驱动较旧时，会自动按 ffmpeg 2026-01-26（与 V13 同款构建）→ 7.1 → 4.2.2 逐档换用兼容旧驱动的版本（每档先试编 nvenc，通过才换）。电脑里有旧版程序目录（如 V13）时，也可以点「用本机已有的 FFmpeg」直接复用，或手动放 ffmpeg.exe、ffprobe.exe 到程序目录后点「重新检测」。</div>
   </div>
 </div>
 

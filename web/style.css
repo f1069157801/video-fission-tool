@@ -700,7 +700,7 @@ label[data-tip]:hover { color: var(--text); }
 .mat-detail .tp { color: var(--accent); }
 
 /* ---------- 弹窗里的操作按钮 ---------- */
-.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.dlg-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 
 .confirm-rules {
   padding: 10px 12px;
