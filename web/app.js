@@ -1088,12 +1088,21 @@ async function stopGen() {
 /* ---------------- 弹窗 ---------------- */
 function openDialog(title, html, level = 'info', wide = false) {
   if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
+  const dlg = $('dialog');
+  const body = $('dialog-body');
   $('dialog-title').textContent = title || '提示';
-  $('dialog-body').innerHTML = html;
+  dlg.classList.toggle('wide', !!wide);
+  dlg.dataset.level = level;
+  body.innerHTML = html;
+  // 弹窗换内容后把滚动位置归零：上一个弹窗滚到底再打开新弹窗时，
+  // 浏览器会沿用旧的 scrollTop，新弹窗顶部信息就被卷上去「断头」、停在底部
+  body.scrollTop = 0;
+  body.scrollLeft = 0;
+  dlg.scrollTop = 0;
   $('overlay').classList.remove('hidden');
-  $('dialog').classList.remove('hidden');
-  $('dialog').classList.toggle('wide', !!wide);
-  $('dialog').dataset.level = level;
+  dlg.classList.remove('hidden');
+  body.scrollTop = 0;
+  requestAnimationFrame(() => { body.scrollTop = 0; body.scrollLeft = 0; dlg.scrollTop = 0; });
 }
 
 function closeDialog() {
@@ -1763,24 +1772,28 @@ function openArchiveEditor(pid) {
   const html = `
     <div class="arch-form">
       <div class="field"><label>档案名（必填）</label>
-        <input id="af-name" value="${esc(v('name', ''))}" placeholder="例：徐福记 / 湿旡踪 / 三宝礼盒" spellcheck="false"></div>
+        <input id="af-name" value="${esc(v('name', ''))}" placeholder="例：项目A / 项目B" spellcheck="false"></div>
       <div class="field"><label>别名（同一个项目在素材原名里出现过的其他叫法，用逗号隔开）</label>
-        <input id="af-aliases" value="${esc((v('aliases', []) || []).join('，'))}" placeholder="例：湿无踪，湿旡踪；或 猴头菇，二猴" spellcheck="false"></div>
+        <input id="af-aliases" value="${esc((v('aliases', []) || []).join('，'))}" placeholder="例：简称一，简称二（同一项目的其他叫法）" spellcheck="false"></div>
       <div class="field"><label>项目名称模板（写进成片文件名的那段；{日期} 以后自动变成当天日期）</label>
         <input id="af-tpl" value="${esc(v('name_template', ''))}" placeholder="留空＝按当前「项目名称」自动生成，今天的日期写成 {日期}" spellcheck="false"></div>
       <div class="grid-2">
         <div class="field"><label>档案类型（填进自动目录的 {类型}）</label>
           <select id="af-kind"><option value="裂变" ${v('kind', '裂变') === '裂变' ? 'selected' : ''}>裂变</option><option value="种草" ${v('kind', '') === '种草' ? 'selected' : ''}>种草</option></select></div>
-        <div class="field"><label>&nbsp;</label>
-          <label class="check" data-tip="勾上：套用 / 保存档案时按下面规则自动算出输出目录。不勾：套用档案时用档案里存的固定输出目录（就是保存时界面上的输出目录）。"><input type="checkbox" id="af-auto" ${v('auto_dir', false) ? 'checked' : ''}> 自动建目录</label></div>
+        <div class="field"><label>周期占位符 {周期} 算到周几</label>
+          <select id="af-period">
+            <option value="sat" ${v('period_end', 'sat') !== 'fri' ? 'selected' : ''}>本周一 ~ 本周六（默认）</option>
+            <option value="fri" ${v('period_end', 'sat') === 'fri' ? 'selected' : ''}>本周一 ~ 本周五</option>
+          </select></div>
       </div>
+      <div class="checks"><label class="check" data-tip="勾上：套用 / 保存档案时按下面规则自动算出输出目录。不勾：套用档案时用档案里存的固定输出目录（就是保存时界面上的输出目录）。"><input type="checkbox" id="af-auto" ${v('auto_dir', false) ? 'checked' : ''}> 自动建目录</label></div>
       <div class="field"><label>输出根目录（自动建目录的起点）</label>
-        <div class="row-inline"><input id="af-root" value="${esc(v('output_root', ''))}" placeholder="例：D://成片//运营二部成片管理" spellcheck="false"><button id="af-pick-root" class="small">选择</button></div></div>
+        <div class="row-inline"><input id="af-root" value="${esc(v('output_root', ''))}" placeholder="例：D://成片//素材库" spellcheck="false"><button id="af-pick-root" class="small">选择</button></div></div>
       <div class="field"><label>项目文件夹（可写多级；项目就放在根目录下时留空）</label>
-        <input id="af-folder" value="${esc(v('output_folder', ''))}" placeholder="例：1.湿无踪　或　2026年货节\\3.高端三宝" spellcheck="false"></div>
-      <div class="field"><label>目录模板（占位：{周期}=本周一~今天，{日期}=今天，{类型}=上面的档案类型）</label>
+        <input id="af-folder" value="${esc(v('output_folder', ''))}" placeholder="例：项目文件夹　或　活动名\\项目文件夹" spellcheck="false"></div>
+      <div class="field"><label>目录模板（占位：{周期}=本周一~本周五或本周六，已有本周文件夹会自动沿用；{日期}=今天；{类型}=上面的档案类型）</label>
         <input id="af-dirtpl" value="${esc(v('dir_template', DEFAULT_TPL))}" spellcheck="false"></div>
-      <div class="hint">自动目录拼法：输出根目录 \\ 项目文件夹 \\ 按模板展开。例：D://成片//运营二部成片管理//1.湿无踪//12.14-12.20//12.20//裂变（周一只显示一个日期）。</div>
+      <div class="hint">自动目录拼法：输出根目录 \\ 项目文件夹 \\ 按模板展开，例：输出根目录\\项目文件夹\\本周周期文件夹\\当天日期\\裂变。{周期} 默认本周一~本周六（上面可选本周五）；如果该目录下已经有本周的周期文件夹（无论用的周五还是周六写法），会自动沿用已有文件夹的名字，不另起新目录。</div>
       <div class="checks">
         <label class="check"><input type="checkbox" id="af-save-dirs" ${a ? '' : 'checked'}> 把当前界面的 ${DIRS.length} 个素材目录记进档案</label>
         <label class="check"><input type="checkbox" id="af-save-cfg" ${a ? '' : 'checked'}> 把当前界面设置（条数 / 拼接方式 / 命名 / 分辨率等）记进档案</label>
@@ -1804,6 +1817,7 @@ function openArchiveEditor(pid) {
       aliases: $('af-aliases').value,
       name_template: $('af-tpl').value.trim(),
       kind: $('af-kind').value,
+      period_end: $('af-period') ? $('af-period').value : 'sat',
       auto_dir: $('af-auto').checked,
       output_root: $('af-root').value.trim(),
       output_folder: $('af-folder').value.trim(),

@@ -137,7 +137,7 @@ PAD_XL = 20   # 卡片内边距
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.1.4"
+APP_VERSION = "V14.1.5"
 
 AUTHOR = "旭阳"
 
@@ -506,13 +506,71 @@ def expand_template(tpl, now=None):
     return str(tpl or "").replace("{日期}", today_md(now))
 
 
-def period_text(now=None):
-    """本周期：本周一 ~ 今天，例 12.14-12.19；周一当天只给一个日期"""
+PERIOD_ENDS = ("fri", "sat")
+DEFAULT_PERIOD_END = "sat"
+
+
+def period_text(now=None, end=DEFAULT_PERIOD_END):
+    """本周期：本周一 ~ 周几（end="fri" 到周五，end="sat" 默认到周六）。
+    例：周一 12.21 → 12.21-12.25（周五）或 12.21-12.26（周六）。"""
     now = now or datetime.now()
     monday = now - timedelta(days=now.weekday())
+    offset = 4 if str(end or "").strip().lower() == "fri" else 5
+    last = monday + timedelta(days=offset)
     a = f"{monday.month}.{monday.day}"
-    b = f"{now.month}.{now.day}"
+    b = f"{last.month}.{last.day}"
     return a if a == b else f"{a}-{b}"
+
+
+def _period_dir_match(name, now):
+    """文件夹名是不是本周的周期文件夹（如 12.21-12.25 / 12.21-12.26 / 12.21），
+    是就返回结束日距本周一的天数（0~6），不是返回 None。"""
+    raw = unicodedata.normalize("NFKC", str(name or "")).strip()
+    if not raw:
+        return None
+    toks = find_date_tokens(raw)
+    if not toks or toks[0]["start"] != 0:
+        return None
+    monday = now - timedelta(days=now.weekday())
+    t0 = toks[0]
+    if (t0["month"], t0["day"]) != (monday.month, monday.day):
+        return None
+    if len(toks) == 1:
+        return 0 if t0["end"] == len(raw) else None
+    if len(toks) != 2:
+        return None
+    t1 = toks[1]
+    if re.sub(r"[\s._\-~—–至到]", "", raw[t0["end"]:t1["start"]]) or raw[t1["end"]:].strip():
+        return None
+    for off in range(0, 7):
+        d = monday + timedelta(days=off)
+        if (t1["month"], t1["day"]) == (d.month, d.day):
+            return off
+    return None
+
+
+def _find_existing_period_dir(parent, now, prefer_end=DEFAULT_PERIOD_END):
+    """在 parent 下找本周已有的周期文件夹（周一~周五 / 周一~周六 / 周一单日），
+    有就返回它的文件夹名，没有返回空串。多个并存时优先配置的结束日，其次周六、周五。"""
+    try:
+        if not parent or not os.path.isdir(parent):
+            return ""
+        names = [n for n in os.listdir(parent) if os.path.isdir(os.path.join(parent, n))]
+    except Exception:
+        return ""
+    cands = []
+    for n in names:
+        off = _period_dir_match(n, now)
+        if off is not None:
+            cands.append((n, off))
+    if not cands:
+        return ""
+    prefer_off = 4 if str(prefer_end or "").strip().lower() == "fri" else 5
+    def _rank(it):
+        _n, off = it
+        return (0 if off == prefer_off else 1, 0 if off == 5 else (1 if off == 4 else 2), len(_n), _n)
+    cands.sort(key=_rank)
+    return cands[0][0]
 
 
 def _norm_path(p):
@@ -533,8 +591,12 @@ def _is_abs_win(p):
     return bool(re.match(r"^([A-Za-z]:[\\/]|\\\\)", str(p or "")))
 
 
-def compute_output_dir(archive, now=None):
-    """按档案计算自动输出目录：输出根 \\ 项目文件夹 \\ 周期 \\ 日期 \\ 类型"""
+def compute_output_dir(archive, now=None, detect_period=True):
+    """按档案计算自动输出目录：输出根 \\ 项目文件夹 \\ 周期 \\ 日期 \\ 类型
+
+    {周期} 默认算本周一~本周六（档案 period_end="fri" 时本周一~本周五）；
+    开启 detect_period 时会先看 {周期} 所在目录下有没有本周已有的周期文件夹
+    （例如上周沿用下来的 周一~周五 / 周一~周六 写法），有就直接沿用它的名字，不另起新文件夹。"""
     now = now or datetime.now()
     root = str(archive.get("output_root") or "").strip()
     folder_raw = str(archive.get("output_folder") or "").strip()
@@ -547,7 +609,22 @@ def compute_output_dir(archive, now=None):
     else:
         # 模板自己会用 {文件夹} 决定放哪儿，这里不再先拼一层
         base = root
-    sub = (tpl.replace("{周期}", period_text(now))
+    end = str(archive.get("period_end") or DEFAULT_PERIOD_END).strip().lower()
+    if end not in PERIOD_ENDS:
+        end = DEFAULT_PERIOD_END
+    period = period_text(now, end)
+    if detect_period and "{周期}" in tpl and base:
+        prefix_raw = tpl.split("{周期}", 1)[0]
+        prefix = (prefix_raw.replace("{日期}", today_md(now))
+                             .replace("{类型}", str(archive.get("kind") or "裂变"))
+                             .replace("{文件夹}", folder)
+                             .replace("{项目}", str(archive.get("name") or "")))
+        prefix = prefix.replace("/", os.sep).replace("\\", os.sep).strip(os.sep)
+        scan_dir = os.path.normpath(os.path.join(base, prefix)) if prefix else base
+        found = _find_existing_period_dir(scan_dir, now, end)
+        if found:
+            period = found
+    sub = (tpl.replace("{周期}", period)
               .replace("{日期}", today_md(now))
               .replace("{类型}", str(archive.get("kind") or "裂变"))
               .replace("{文件夹}", folder)
@@ -663,6 +740,8 @@ def _archive_record(pid, payload, existing=None):
         "auto_dir": bool(payload.get("auto_dir") if "auto_dir" in payload else existing.get("auto_dir", False)),
         "dir_template": str(payload.get("dir_template") if "dir_template" in payload else existing.get("dir_template") or DEFAULT_DIR_TEMPLATE).strip() or DEFAULT_DIR_TEMPLATE,
         "kind": str(payload.get("kind") if "kind" in payload else existing.get("kind") or "裂变").strip() or "裂变",
+        "period_end": (lambda v: v if v in PERIOD_ENDS else DEFAULT_PERIOD_END)(
+            str(payload.get("period_end") if "period_end" in payload else existing.get("period_end") or DEFAULT_PERIOD_END).strip().lower()),
         "name_template": str(payload.get("name_template") if "name_template" in payload else existing.get("name_template") or "").strip(),
         "settings": settings,
         "output_dir_saved": str(payload.get("output_dir_saved") if "output_dir_saved" in payload else existing.get("output_dir_saved") or cfg.get("output") or ""),
@@ -682,13 +761,14 @@ def list_projects():
     for pid, a in (data.get("projects") or {}).items():
         if not isinstance(a, dict):
             continue
-        auto_out = compute_output_dir(a) if (a.get("auto_dir") and (a.get("output_root") or a.get("output_folder"))) else ""
+        auto_out = compute_output_dir(a, detect_period=False) if (a.get("auto_dir") and (a.get("output_root") or a.get("output_folder"))) else ""
         items.append({
             "id": pid, "name": a.get("name", ""), "aliases": list(a.get("aliases") or []),
             "input_dirs": list(a.get("input_dirs") or []),
             "output_root": a.get("output_root", ""), "output_folder": a.get("output_folder", ""),
             "auto_dir": bool(a.get("auto_dir")), "dir_template": a.get("dir_template") or DEFAULT_DIR_TEMPLATE,
-            "kind": a.get("kind") or "裂变", "name_template": a.get("name_template", ""),
+            "kind": a.get("kind") or "裂变", "period_end": a.get("period_end") or DEFAULT_PERIOD_END,
+            "name_template": a.get("name_template", ""),
             "settings": dict(a.get("settings") or {}),
             "output_dir_saved": a.get("output_dir_saved", ""),
             "updated_at": a.get("updated_at", ""), "last_used_at": a.get("last_used_at", ""),
@@ -765,11 +845,180 @@ def _file_text(f, base_dir):
     return _norm_text(rel), os.path.basename(f)
 
 
+def _term_in_part(term, part):
+    if not term or not part:
+        return False
+    if len(term) >= 2:
+        return term in part
+    return part == term or bool(re.match(r"^\d+[.、_\-]?" + re.escape(term) + r"$", part))
+
+
+def _term_in_path(terms, norm_parts):
+    for t in terms:
+        for part in norm_parts:
+            if _term_in_part(t, part):
+                return True
+    return False
+
+
+def _date_dir_kind(name):
+    """文件夹名是不是纯日期 / 纯周期：返回 'date'（12.22）、'range'（12.21-12.26）或 ''"""
+    raw = unicodedata.normalize("NFKC", str(name or "")).strip()
+    toks = find_date_tokens(raw)
+    if not toks:
+        return ""
+    rest = list(raw)
+    for t in reversed(toks):
+        for i in range(t["start"], min(t["end"], len(rest))):
+            rest[i] = ""
+    if re.sub(r"[\s._\-~—–至到]", "", "".join(rest)):
+        return ""
+    return "range" if len(toks) >= 2 else "date"
+
+
+def _path_norm_parts(p):
+    raw = os.path.abspath(str(p)) if p else ""
+    _drive, tail = os.path.splitdrive(raw)
+    return [_norm_text(x) for x in re.split(r"[\\/]+", tail) if x]
+
+
+def _date_ancestor(p):
+    """路径里离自身最近的「纯日期」文件夹（如 ...\\12.22\\口播 → ...\\12.22）；没有返回空串"""
+    cur = _norm_path(p)
+    if not cur:
+        return ""
+    while True:
+        name = os.path.basename(cur)
+        parent = os.path.dirname(cur)
+        if not name or parent == cur:
+            return ""
+        if _date_dir_kind(name) == "date":
+            return cur
+        cur = parent
+
+
+def _common_ancestor(a, b):
+    try:
+        return os.path.commonpath([_norm_path(a), _norm_path(b)])
+    except Exception:
+        return ""
+
+
+def _child_after(anc, p):
+    """p 在共同父目录 anc 下面的第一层目录名（没有返回空串）"""
+    try:
+        rel = os.path.relpath(_norm_path(p), _norm_path(anc))
+    except Exception:
+        return ""
+    parts = [x for x in re.split(r"[\\/]+", rel) if x and x != "."]
+    return parts[0] if parts else ""
+
+
+def _archive_dir_match(arch, path, history_dirs=(), output_dirs=(), other_terms=()):
+    """判断素材目录 path 是否属于项目档案 arch → (True/False, 依据)。
+
+    依据依次为：archive（档案登记的目录，含子目录/上级目录）、history（历史记录用过的目录）、
+    keyword（路径里出现项目名或别名）、same_date（同一日期目录下的分类文件夹）、
+    parent_keyword（母目录含项目词）、same_period（同一周期目录下的子目录）。
+    路径里明确出现别的项目名且没出现本项目名时，不按目录结构硬认。
+    """
+    np = _norm_path(path)
+    if not np:
+        return False, ""
+    for d in (arch.get("input_dirs") or []):
+        if d and (_is_within(np, d) or _is_within(d, np)):
+            return True, "archive"
+    for d in history_dirs:
+        if d and (_is_within(np, d) or _is_within(d, np)):
+            return True, "history"
+    terms = [t for t in (_norm_text(x) for x in _project_identity_terms(arch)) if t]
+    parts = _path_norm_parts(np)
+    if _term_in_path(terms, parts):
+        return True, "keyword"
+    other_clean = [t for t in (_norm_text(x) for x in other_terms) if t]
+    if other_clean and _term_in_path(other_clean, parts):
+        return False, ""
+    p_date = _date_ancestor(np)
+    for d in list(arch.get("input_dirs") or []) + list(history_dirs) + list(output_dirs):
+        if not d:
+            continue
+        nd = _norm_path(d)
+        if p_date and _date_ancestor(nd) == p_date:
+            return True, "same_date"
+        anc = _common_ancestor(np, nd)
+        if anc:
+            base = os.path.basename(anc)
+            if base:
+                if _term_in_path(terms, [_norm_text(base)]):
+                    return True, "parent_keyword"
+                if _date_dir_kind(base) == "range":
+                    return True, "same_period"
+                # 同一个母目录下各自放日期文件夹（如 母目录/12.21 与 母目录/12.22/种草）
+                if _date_dir_kind(base) == "":
+                    ck, cn = _child_after(anc, nd), _child_after(anc, np)
+                    if (ck and cn and _date_dir_kind(ck) in ("date", "range")
+                            and _date_dir_kind(cn) in ("date", "range")):
+                        return True, "same_parent"
+    return False, ""
+
+
+_HIST_DIR_RECORDS_CACHE = {"sig": None, "items": []}
+
+
+def _history_dir_records():
+    """历史记录里记过的素材目录：[(profile_id, project, [dirs...])]，按文件修改时间缓存。"""
+    try:
+        st = os.stat(history_file)
+        sig = (st.st_mtime_ns, st.st_size)
+    except Exception:
+        return []
+    if _HIST_DIR_RECORDS_CACHE.get("sig") == sig:
+        return _HIST_DIR_RECORDS_CACHE.get("items") or []
+    items = []
+    try:
+        with open(history_file, "r", encoding="utf-8") as f:
+            content = f.read().strip()
+        if content and not content.startswith("[["):
+            for line in content.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(obj, dict) and obj.get("dirs"):
+                    dirs = [str(x) for x in obj.get("dirs") if str(x).strip()]
+                    if dirs:
+                        items.append((str(obj.get("profile_id") or ""), str(obj.get("project") or ""), dirs))
+    except Exception:
+        items = []
+    _HIST_DIR_RECORDS_CACHE["sig"] = sig
+    _HIST_DIR_RECORDS_CACHE["items"] = items
+    return items
+
+
+def _history_dirs_for_archive(arch):
+    if not isinstance(arch, dict):
+        return []
+    aid = str(arch.get("id") or "")
+    out = []
+    for pid, proj, dirs in _history_dir_records():
+        hit = (pid and pid == aid) or ((not pid) and proj and _record_matches_archive({"project": proj}, arch))
+        if hit:
+            for d in dirs:
+                if d not in out:
+                    out.append(d)
+    return out
+
+
 def precheck_generate(cfg, dirs, project_id="", now=None):
     """生成前检查：日期、素材是否串项目、输出目录；全部返回给界面提示。
 
-    判断素材属于哪个项目，看的是「文件名 + 所在子文件夹名」里出现的项目名称 / 别名
-    （取自项目档案，不写死任何项目）。一条素材命中多个词时，取最长的那个词为准。
+    判断素材属于哪个项目，看「文件名 + 所在子文件夹名」里出现的项目名称 / 别名
+    （取自项目档案，不写死任何项目），一条素材命中多个词时取最长那个。
+    素材目录是否属于本项目则按档案登记目录、历史目录、项目关键词、母目录关键词、
+    同一日期目录下的分类文件夹、同一周期目录动态判断，项目新增日期目录不会被误判。
     """
     now = now or datetime.now()
     proj = str(cfg.get("project", "") or "")
@@ -790,6 +1039,24 @@ def precheck_generate(cfg, dirs, project_id="", now=None):
         ts = sorted((t for t in _project_identity_terms(a2) if t), key=len, reverse=True)
         if ts:
             others.append((a2, ts))
+    other_terms_all = sorted({t for _a, ts in others for t in ts})
+
+    history_dirs, output_dirs = [], []
+    if arch:
+        try:
+            history_dirs = _history_dirs_for_archive(arch)
+        except Exception:
+            history_dirs = []
+        for od in (cfg.get("output"), arch.get("output_dir_saved")):
+            if od and str(od).strip():
+                output_dirs.append(str(od))
+        if arch.get("auto_dir") and (arch.get("output_root") or arch.get("output_folder")):
+            try:
+                od = compute_output_dir(arch, now)
+                if od:
+                    output_dirs.append(od)
+            except Exception:
+                pass
 
     sources, warnings = [], []
     total_files = 0
@@ -804,6 +1071,13 @@ def precheck_generate(cfg, dirs, project_id="", now=None):
         cnt = len(files) if exists else 0
         total_files += cnt
         tag_cnt, tag_samples = {}, {}
+        if arch:
+            belongs, belong_reason = _archive_dir_match(arch, d, history_dirs, output_dirs, other_terms_all)
+        else:
+            belongs, belong_reason = True, ""
+        # 靠动态匹配认出来的目录（关键词/母目录/日期目录/周期目录/历史目录）里，
+        # 文件名没带项目词的素材不再按“来源不明”提醒——目录本身已经说明它属于这个项目
+        dynamic_ok = belong_reason in ("keyword", "parent_keyword", "same_parent", "same_date", "same_period", "history")
 
         def _bump(dct, key, name, cap=3):
             _it = dct.setdefault(key, {"count": 0, "samples": []})
@@ -839,20 +1113,21 @@ def precheck_generate(cfg, dirs, project_id="", now=None):
                         ft["samples"].append(name)
                     _bump(tag_samples, term, name)
             else:
-                unknown_cnt += 1
-                if len(unknown_samples) < 6 and name not in unknown_samples:
-                    unknown_samples.append(name)
+                if not dynamic_ok:
+                    unknown_cnt += 1
+                    if len(unknown_samples) < 6 and name not in unknown_samples:
+                        unknown_samples.append(name)
 
         sources.append({
             "path": d, "exists": exists, "count": cnt,
+            "belongs": bool(belongs), "belong_reason": belong_reason,
             "tags": sorted([[t, v["count"]] for t, v in tag_cnt.items()], key=lambda x: -x[1])[:6],
             "samples": {t: v["samples"] for t, v in tag_samples.items()},
         })
 
-    # 1) 素材目录不在当前档案登记的素材目录里
-    if arch and (arch.get("input_dirs") or []):
-        allowed = [_norm_path(x) for x in arch["input_dirs"] if x]
-        outside = [s for s in sources if s["exists"] and not any(_is_within(s["path"], a) for a in allowed)]
+    # 1) 素材目录不在当前档案登记的素材目录里（动态匹配到的项目目录不算）
+    if arch and (arch.get("input_dirs") or history_dirs):
+        outside = [s for s in sources if s["exists"] and not s.get("belongs")]
         if outside:
             txt = "这些素材目录不在项目「%s」的档案里：\n" % arch.get("name", "")
             txt += "\n".join("  · %s（%d 个文件）" % (s["path"], s["count"]) for s in outside[:6])
@@ -2367,12 +2642,13 @@ def estimate_capacity(mats, cfg, dynamic_max_use=None):
 HISTORY_MAX_LINES = 50000  # 最多保留条数
 
 def save_history(ids, *, project="", stitch="", fmt="", segs=0, seg_types="",
-                 authors=None, author_stats=None, profile_id=""):
+                 authors=None, author_stats=None, profile_id="", dirs=None):
     """追加单条记录（JSONL），超过上限时截断旧记录。
     格式：{"ts":..., "project":..., "stitch":..., "fmt":..., "segs":..., "seg_types":...,
           "authors":[...], "author_stats":{作者:{分类:次数}}, "ids":[...], "profile_id":...}
     authors/author_stats 用于制作人贡献统计、月度排行、爆款归因、绩效考核。
     profile_id 是项目档案 id（套用档案生成时记下，供「去重按项目分开」筛选）。
+    dirs 是这次用的素材目录（供生成前检查把以前用过的目录也算作本项目历史目录）。
     """
     record = {
         "ts":           datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -2387,6 +2663,14 @@ def save_history(ids, *, project="", stitch="", fmt="", segs=0, seg_types="",
     }
     if profile_id:
         record["profile_id"] = profile_id
+    if dirs:
+        clean_dirs = []
+        for d in dirs:
+            ds = str(d or "").strip()
+            if ds and ds not in clean_dirs:
+                clean_dirs.append(ds)
+        if clean_dirs:
+            record["dirs"] = clean_dirs
     new_line = json.dumps(record, ensure_ascii=False)
     # 检查行数，超限时截断
     if os.path.exists(history_file):
@@ -3898,6 +4182,7 @@ def run(cfg, stop_event=None, precomputed=None):
                 authors      = authors,
                 author_stats = author_stats,
                 profile_id   = _hist_profile_id,
+                dirs         = cfg.get("input_dirs") or [],
             )
 
             # 成功日志：显示本条素材结构
