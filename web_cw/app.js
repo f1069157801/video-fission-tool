@@ -41,6 +41,10 @@ const S = {
 };
 
 let THEME = 'dark';
+let _dlgCancel = null;
+
+const ICON_SUN = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
+const ICON_MOON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
 /* 仿写强度三种模式的悬浮说明 */
 const MODE_TIPS = {
@@ -83,7 +87,7 @@ function applyTheme(t) {
   document.documentElement.dataset.theme = THEME;
   try { localStorage.setItem('xf_theme', THEME); } catch (e) {}
   const icon = $('theme-icon'), btn = $('btn-theme');
-  if (icon) icon.textContent = THEME === 'light' ? '☾' : '☀';
+  if (icon) icon.innerHTML = THEME === 'light' ? ICON_MOON : ICON_SUN;
   if (btn) btn.setAttribute('data-tip', THEME === 'light' ? '当前：亮色皮肤，点击切回暗色' : '当前：暗色皮肤，点击切到亮色');
 }
 async function toggleTheme() {
@@ -140,32 +144,71 @@ function initTooltip() {
   window.addEventListener('resize', hide);
 }
 
-/* ================= 弹窗 ================= */
+/* ================= 原生模态弹窗 ================= */
+function initNativeDialog(dlg) {
+  if (!dlg || dlg.__inited) return;
+  dlg.__inited = true;
+  dlg.addEventListener('close', () => {
+    if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
+  });
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+    dlg.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e) && dlg.open) dlg.close(); });
+  }
+}
+
 function openDialog(title, html, level = 'info', wide = false) {
+  if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
+  const dlg = $('dialog');
+  const body = $('dialog-body');
+  initNativeDialog(dlg);
   $('dialog-title').textContent = title || '提示';
-  $('dialog-body').innerHTML = html;
-  $('overlay').classList.remove('hidden');
-  $('dialog').classList.remove('hidden');
-  $('dialog').classList.toggle('wide', !!wide);
-  $('dialog').dataset.level = level;
+  body.innerHTML = html;
+  dlg.classList.toggle('wide', !!wide);
+  dlg.dataset.level = level;
+  body.scrollTop = 0;
+  if (!dlg.open) {
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+  }
+  requestAnimationFrame(() => {
+    body.scrollTop = 0;
+    const focusEl = body.querySelector('[autofocus], input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)');
+    if (focusEl) focusEl.focus();
+    else if ($('dialog-close')) $('dialog-close').focus();
+  });
 }
+
 function closeDialog() {
-  $('overlay').classList.add('hidden');
-  $('dialog').classList.add('hidden');
+  const dlg = $('dialog');
+  if (dlg && dlg.open) {
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  } else if (_dlgCancel) {
+    const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {}
+  }
 }
+
 function alertMsg(title, html, level = 'info') {
-  openDialog(title, `<div>${html || ''}</div><div class="dlg-actions"><button id="al-ok" class="primary">知道了</button></div>`, level);
+  openDialog(title, `<div>${html || ''}</div><div class="dlg-actions"><button type="button" id="al-ok" class="primary" autofocus>知道了</button></div>`, level);
   $('al-ok').onclick = closeDialog;
 }
+
 function confirmAsync(title, html, okText = '确定', danger = false) {
   return new Promise((resolve) => {
     openDialog(title, `<div>${html || ''}</div>
       <div class="dlg-actions">
-        <button id="cf-no">取消</button>
-        <button id="cf-yes" class="${danger ? 'danger' : 'primary'}">${esc(okText)}</button>
+        <button type="button" id="cf-no" ${danger ? 'autofocus' : ''}>取消</button>
+        <button type="button" id="cf-yes" class="${danger ? 'danger' : 'primary'}" ${danger ? '' : 'autofocus'}>${esc(okText)}</button>
       </div>`, danger ? 'warning' : 'info');
-    $('cf-no').onclick = () => { closeDialog(); resolve(false); };
-    $('cf-yes').onclick = () => { closeDialog(); resolve(true); };
+    $('cf-no').onclick = () => { _dlgCancel = null; closeDialog(); resolve(false); };
+    $('cf-yes').onclick = () => { _dlgCancel = null; closeDialog(); resolve(true); };
+    _dlgCancel = () => resolve(false);
   });
 }
 
@@ -222,7 +265,7 @@ async function init() {
 function renderNav() {
   const box = $('nav');
   box.innerHTML = (APP.nav || []).map(([k, label]) =>
-    `<button class="nav-item" data-key="${k}">${esc(label)}</button>`).join('');
+    `<button type="button" class="nav-item" data-key="${k}">${esc(label)}</button>`).join('');
   box.querySelectorAll('.nav-item').forEach((b) => {
     b.onclick = () => switchPage(b.dataset.key);
   });
@@ -230,13 +273,21 @@ function renderNav() {
 }
 function highlightNav() {
   document.querySelectorAll('.nav-item').forEach((b) => {
-    b.classList.toggle('active', b.dataset.key === S.page);
+    const active = b.dataset.key === S.page;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
 }
 function updateStatsUi() {
   const s = S.stats || {};
   const mode = S.secure ? 'DPAPI 加密' : '降级存储';
-  $('side-stats').textContent = `文案 ${s.total ?? 0} 条\n已拆解 ${s.analyzed ?? 0} 条\n被引用 ${s.referenced ?? 0} 次\nKey：${mode}`;
+  $('side-stats').innerHTML = `<div class="st-grid">
+    <div class="st-cell"><span class="sk">文案总数</span><span class="sv">${s.total ?? 0}</span></div>
+    <div class="st-cell"><span class="sk">已拆解</span><span class="sv">${s.analyzed ?? 0}</span></div>
+    <div class="st-cell"><span class="sk">被引用</span><span class="sv">${s.referenced ?? 0}</span></div>
+    <div class="st-cell"><span class="sk">密钥安全</span><span class="sv ${S.secure ? 'ok' : 'warn'}">${esc(mode)}</span></div>
+  </div>`;
 }
 async function refreshStats() {
   try {
@@ -249,18 +300,34 @@ async function refreshStats() {
   } catch (e) { console.error(e); }
 }
 
+function closeCardMenus(returnFocus) {
+  document.querySelectorAll('.cc-menu:not(.hidden)').forEach((m) => {
+    m.classList.add('hidden');
+    const trigger = m.previousElementSibling;
+    if (trigger && trigger.classList.contains('cc-more-btn')) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (returnFocus) trigger.focus();
+    }
+  });
+}
+
 function bindShell() {
+  initNativeDialog($('dialog'));
   $('dialog-close').onclick = closeDialog;
-  $('overlay').onclick = closeDialog;
   $('btn-theme').onclick = toggleTheme;
   $('btn-refresh-stats').onclick = refreshStats;
   $('btn-close-cw').onclick = async () => {
     try { await W().close_window(); } catch (e) {}
   };
-  /* 点别处关掉卡片上的「…」菜单 */
+  /* 点别处或按 Escape 关掉卡片上的「⋯」菜单 */
   document.addEventListener('click', (e) => {
     if (e.target.closest && e.target.closest('.cc-more-wrap')) return;
-    document.querySelectorAll('.cc-menu:not(.hidden)').forEach((m) => m.classList.add('hidden'));
+    closeCardMenus(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.querySelector('.cc-menu:not(.hidden)')) {
+      closeCardMenus(true);
+    }
   });
 }
 
@@ -325,28 +392,28 @@ const Pages_library = {
       <div class="pg-head">
         <h1>文案库</h1>
         <div class="pg-actions">
-          <button id="lib-reset" data-tip="清空所有筛选条件，显示全部文案">全部</button>
-          <button id="lib-new" class="primary" data-tip="手动新增一条文案；正文必填，其它字段可选">新增文案</button>
+          <button type="button" id="lib-reset" data-tip="清空所有筛选条件，显示全部文案">全部</button>
+          <button type="button" id="lib-new" class="primary" data-tip="手动新增一条文案；正文必填，其它字段可选">新增文案</button>
         </div>
       </div>
-      <div class="filter-card">
+      <search class="filter-card" aria-label="文案库筛选">
         <div class="filter-row">
-          <input id="lib-kw" type="text" placeholder="输入内容关键词搜索正文（回车或点搜索）" value="${esc(f.kw)}">
-          <button id="lib-search">搜索</button>
-          <label>项目</label><select id="lib-project">${opts(fo.project || [''], f.project)}</select>
-          <label>类型</label><select id="lib-type">${opts(fo.copy_type || [''], f.copy_type)}</select>
-          <button class="filter-toggle" id="lib-more-toggle">${more ? '收起筛选 ▾' : '更多筛选 ▾'}</button>
+          <input id="lib-kw" type="search" aria-label="搜索文案正文关键词" placeholder="搜索正文关键词（回车搜索）" value="${esc(f.kw)}">
+          <button type="button" id="lib-search">搜索</button>
+          <label for="lib-project">项目</label><select id="lib-project">${opts(fo.project || [''], f.project)}</select>
+          <label for="lib-type">类型</label><select id="lib-type">${opts(fo.copy_type || [''], f.copy_type)}</select>
+          <button type="button" class="filter-toggle" id="lib-more-toggle" aria-expanded="${more}" aria-controls="lib-more">${more ? '收起筛选 ▴' : '更多筛选 ▾'}</button>
           <span class="count" id="lib-count"></span>
         </div>
         <div class="filter-more-row ${more ? '' : 'hidden'}" id="lib-more">
-          <label>机制</label><select id="lib-mech">${opts(fo.mechanism || [''], f.mechanism)}</select>
-          <label>等级</label><select id="lib-hot">${hotOpts}</select>
-          <label>归属</label><select id="lib-scope">${opts(fo.scope || [''], f.scope)}</select>
-          <label>品牌</label><select id="lib-brand">${opts(fo.brand || [''], f.brand)}</select>
-          <label>行业</label><select id="lib-industry">${opts(fo.industry || [''], f.industry)}</select>
-          <label class="check"><input type="checkbox" id="lib-fav" ${f.fav ? 'checked' : ''}> 只看收藏</label>
+          <label for="lib-mech">机制</label><select id="lib-mech">${opts(fo.mechanism || [''], f.mechanism)}</select>
+          <label for="lib-hot">等级</label><select id="lib-hot">${hotOpts}</select>
+          <label for="lib-scope">归属</label><select id="lib-scope">${opts(fo.scope || [''], f.scope)}</select>
+          <label for="lib-brand">品牌</label><select id="lib-brand">${opts(fo.brand || [''], f.brand)}</select>
+          <label for="lib-industry">行业</label><select id="lib-industry">${opts(fo.industry || [''], f.industry)}</select>
+          <label class="check"><input type="checkbox" id="lib-fav" ${f.fav ? 'checked' : ''}><span>只看收藏</span></label>
         </div>
-      </div>
+      </search>
       <div class="list" id="lib-list"></div>
     </div>`;
   },
@@ -357,7 +424,7 @@ const Pages_library = {
       updateLibList();
     };
     $('lib-kw').oninput = (e) => { S.filters.kw = e.target.value; };
-    $('lib-kw').onkeydown = (e) => { if (e.key === 'Enter') reload(); };
+    $('lib-kw').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) reload(); };
     $('lib-search').onclick = reload;
     const bindSel = (id, key) => {
       const el = $(id); if (!el) return;
@@ -377,7 +444,8 @@ const Pages_library = {
     $('lib-more-toggle').onclick = () => {
       S.ui.filterMore = !S.ui.filterMore;
       $('lib-more').classList.toggle('hidden', !S.ui.filterMore);
-      $('lib-more-toggle').textContent = S.ui.filterMore ? '收起筛选 ▾' : '更多筛选 ▾';
+      $('lib-more-toggle').setAttribute('aria-expanded', String(S.ui.filterMore));
+      $('lib-more-toggle').textContent = S.ui.filterMore ? '收起筛选 ▴' : '更多筛选 ▾';
     };
 
     $('lib-list').onclick = async (e) => {
@@ -386,11 +454,17 @@ const Pages_library = {
       const act = btn.dataset.act;
       if (act === 'more') {
         const menu = btn.closest('.cc-more-wrap').querySelector('.cc-menu');
-        document.querySelectorAll('.cc-menu:not(.hidden)').forEach((m) => { if (m !== menu) m.classList.add('hidden'); });
-        menu.classList.toggle('hidden');
+        const willOpen = menu.classList.contains('hidden');
+        closeCardMenus(false);
+        if (willOpen) {
+          menu.classList.remove('hidden');
+          btn.setAttribute('aria-expanded', 'true');
+          const firstItem = menu.querySelector('button');
+          if (firstItem) firstItem.focus();
+        }
         return;
       }
-      document.querySelectorAll('.cc-menu:not(.hidden)').forEach((m) => m.classList.add('hidden'));
+      closeCardMenus(false);
       const id = Number(btn.dataset.id);
       if (act === 'view') openCopyView(id);
       else if (act === 'edit') openCopyEditor(id);
@@ -434,11 +508,11 @@ function copyCardHtml(r) {
   if (extra) meta += `（${extra}）`;
   const badges = [];
   if (hot > 0 && (APP.hot_labels || {})[hot]) {
-    badges.push(`<span class="badge" style="color:${(APP.hot_colors || {})[hot] || '#fff'}">${esc(APP.hot_labels[hot])}</span>`);
+    badges.push(`<span class="badge hot">${esc(APP.hot_labels[hot])}</span>`);
   }
   if (r.is_favorite) badges.push('<span class="badge fav">收藏</span>');
-  if (r.use_count) badges.push(`<span class="badge mut">被引用 ${r.use_count} 次</span>`);
-  return `<div class="copy-card">
+  if (r.use_count) badges.push(`<span class="badge mut">引用 ${r.use_count} 次</span>`);
+  return `<article class="copy-card">
     <div class="cc-top">
       <span class="meta">${esc(meta)}</span>${badges.join('')}
       <span class="date">${esc((r.created_at || '').slice(0, 16))}</span>
@@ -447,22 +521,22 @@ function copyCardHtml(r) {
     ${r.structure ? `<div class="cc-line">结构：${esc(short(r.structure, 110))}</div>` : ''}
     ${r.tags ? `<div class="cc-line tags">标签：${esc(short(r.tags, 90))}</div>` : ''}
     <div class="cc-ops">
-      <button class="small" data-act="view" data-id="${r.id}">查看</button>
-      <button class="small soft" data-act="rewrite" data-id="${r.id}" data-tip="跳到 AI 创作页，参考锁定为这一条（常规仿写）">仿写这条</button>
-      <button class="small soft" data-act="replace" data-id="${r.id}" data-tip="换品复写：保留这条原文案的结构与主体内容，只替换产品名 / 配料 / 卖点 / 机制">换品仿写</button>
+      <button type="button" class="small" data-act="view" data-id="${r.id}">查看</button>
+      <button type="button" class="small soft" data-act="rewrite" data-id="${r.id}" data-tip="跳到 AI 创作页，参考锁定为这一条（常规仿写）">仿写这条</button>
+      <button type="button" class="small soft" data-act="replace" data-id="${r.id}" data-tip="换品复写：保留这条原文案的结构与主体内容，只替换产品名 / 配料 / 卖点 / 机制">换品仿写</button>
       <div class="cc-more-wrap">
-        <button class="small cc-more-btn" data-act="more" data-tip="去 AI 味润色 / 编辑 / 收藏 / AI 重新拆解 / 删除">⋯</button>
-        <div class="cc-menu hidden">
-          <button data-act="polish" data-id="${r.id}" data-tip="只改表达不改事实，去掉 AI 腔和书面腔">去 AI 味润色</button>
-          <button data-act="edit" data-id="${r.id}">编辑</button>
-          <button data-act="fav" data-id="${r.id}">${r.is_favorite ? '取消收藏' : '收藏'}</button>
-          <button data-act="reanalyze" data-id="${r.id}" data-tip="调用 AI 重新拆解这条文案的结构化字段">AI 重新拆解</button>
-          <div class="sep"></div>
-          <button class="danger" data-act="del" data-id="${r.id}">删除</button>
+        <button type="button" class="small ghost cc-more-btn" data-act="more" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" data-tip="去 AI 味润色 / 编辑 / 收藏 / AI 重新拆解 / 删除">⋯</button>
+        <div class="cc-menu hidden" role="menu">
+          <button type="button" role="menuitem" data-act="polish" data-id="${r.id}" data-tip="只改表达不改事实，去掉 AI 腔和书面腔">去 AI 味润色</button>
+          <button type="button" role="menuitem" data-act="edit" data-id="${r.id}">编辑</button>
+          <button type="button" role="menuitem" data-act="fav" data-id="${r.id}">${r.is_favorite ? '取消收藏' : '收藏'}</button>
+          <button type="button" role="menuitem" data-act="reanalyze" data-id="${r.id}" data-tip="调用 AI 重新拆解这条文案的结构化字段">AI 重新拆解</button>
+          <div class="sep" role="separator"></div>
+          <button type="button" role="menuitem" class="danger" data-act="del" data-id="${r.id}">删除</button>
         </div>
       </div>
     </div>
-  </div>`;
+  </article>`;
 }
 
 function copyDetailText(row) {
@@ -490,10 +564,10 @@ async function openCopyView(cid) {
   const text = copyDetailText(row);
   const html = `<pre class="detail-pre" id="vw-pre">${esc(text)}</pre>
     <div class="dlg-actions">
-      <button id="vw-copy">复制正文</button>
-      <button id="vw-replace" data-tip="保留结构与主体内容，只替换产品名 / 配料 / 卖点 / 机制">换品仿写</button>
-      <button id="vw-polish" data-tip="只改表达不改事实，去掉 AI 腔">去 AI 味润色</button>
-      <button id="vw-close" class="primary">关闭</button>
+      <button type="button" id="vw-copy">复制正文</button>
+      <button type="button" id="vw-replace" data-tip="保留结构与主体内容，只替换产品名 / 配料 / 卖点 / 机制">换品仿写</button>
+      <button type="button" id="vw-polish" data-tip="只改表达不改事实，去掉 AI 腔">去 AI 味润色</button>
+      <button type="button" id="vw-close" class="primary" autofocus>关闭</button>
     </div>`;
   openDialog('文案详情', html, 'info', true);
   $('vw-close').onclick = closeDialog;
@@ -517,9 +591,9 @@ async function openCopyEditor(cid) {
       const list = fieldOptionsFor(key);
       const dlId = `dl_${key}`;
       datalists.push(`<datalist id="${dlId}">${list.map((v) => `<option value="${esc(v)}"></option>`).join('')}</datalist>`);
-      return `<div class="field"><label>${esc(label)}</label><input type="text" id="ed-${key}" list="${dlId}" value="${esc(val)}" autocomplete="off"></div>`;
+      return `<div class="field"><label for="ed-${key}">${esc(label)}</label><input type="text" id="ed-${key}" list="${dlId}" value="${esc(val)}" autocomplete="off"></div>`;
     }
-    return `<div class="field"><label>${esc(label)}</label><input type="text" id="ed-${key}" value="${esc(val)}"></div>`;
+    return `<div class="field"><label for="ed-${key}">${esc(label)}</label><input type="text" id="ed-${key}" value="${esc(val)}"></div>`;
   }).join('');
 
   const hot = Number(row.rating || 0);
@@ -529,28 +603,43 @@ async function openCopyEditor(cid) {
 
   const html = `
     <div class="ed-note">下拉框可直接输入新值，项目 / 产品 / 机制会自动记住，下次出现在候选里</div>
-    <label>文案正文 *</label>
-    <textarea id="ed-content" rows="6">${esc(row.content || '')}</textarea>
+    <label for="ed-content">文案正文<span aria-hidden="true"> *</span></label>
+    <textarea id="ed-content" rows="6" required aria-describedby="ed-content-err">${esc(row.content || '')}</textarea>
+    <div id="ed-content-err" class="field-err hidden" role="alert"></div>
     <div class="ed-grid">${fieldsHtml}</div>
     ${datalists.join('')}
-    <label>结构（用 → 连接，这是 AI 仿写时最重要的字段）</label>
+    <label for="ed-structure">结构（用 → 连接，这是 AI 仿写时最重要的字段）</label>
     <textarea id="ed-structure" rows="2">${esc(row.structure || '')}</textarea>
     <div class="ed-bar">
-      <label>爆款等级</label><select id="ed-rating">${ratingOpts}</select>
-      <label class="check"><input type="checkbox" id="ed-fav" ${row.is_favorite ? 'checked' : ''}> 收藏</label>
+      <label for="ed-rating">爆款等级</label><select id="ed-rating">${ratingOpts}</select>
+      <label class="check"><input type="checkbox" id="ed-fav" ${row.is_favorite ? 'checked' : ''}><span>收藏</span></label>
       <span class="grow"></span>
-      <button id="ed-cancel">取消</button>
-      <button id="ed-save" class="primary">保存</button>
+      <button type="button" id="ed-cancel">取消</button>
+      <button type="button" id="ed-save" class="primary">保存</button>
     </div>`;
   openDialog(cid ? '编辑文案' : '新增文案', html, 'info', true);
   if (!cid) {
     const sc = $('ed-scope');
     if (sc && !sc.value) sc.value = scopeDefault;
   }
+  const contentEl = $('ed-content');
+  const contentErr = $('ed-content-err');
+  if (contentEl) {
+    contentEl.addEventListener('input', () => {
+      if (contentEl.value.trim()) {
+        contentEl.removeAttribute('aria-invalid');
+        if (contentErr) { contentErr.textContent = ''; contentErr.classList.add('hidden'); }
+      }
+    });
+  }
   $('ed-cancel').onclick = closeDialog;
   $('ed-save').onclick = async () => {
     const content = $('ed-content').value.trim();
-    if (!content) return alertMsg('缺少内容', '文案正文不能为空', 'warning');
+    if (!content) {
+      if (contentEl) { contentEl.setAttribute('aria-invalid', 'true'); contentEl.focus(); }
+      if (contentErr) { contentErr.textContent = '文案正文不能为空，请先填写内容'; contentErr.classList.remove('hidden'); }
+      return;
+    }
     const data = { content, structure: $('ed-structure').value.trim() };
     for (const [, key] of EDIT_SPEC) {
       const el = $('ed-' + key);
@@ -677,8 +766,8 @@ const Pages_generate = {
     const isPolish = curTplName.includes('去 AI 味');
     const isFixedTpl = isReplace || isPolish;
     const tplSelect = tpls.length ? `
-      <div class="section-title" style="margin-top:2px">创作模板</div>
-      <select id="gen-template" data-tip="换品复刻 / 去 AI 味润色 各有专用内置提示词，可在 Prompt 页查看和调整">
+      <div class="section-title first">创作模板</div>
+      <select id="gen-template" aria-label="创作模板" data-tip="换品复刻 / 去 AI 味润色 各有专用内置提示词，可在 Prompt 页查看和调整">
         ${tpls.map((t) => `<option value="${t.id}" ${curTpl && t.id === curTpl.id ? 'selected' : ''}>${esc(t.name)}${t.is_default ? '（默认）' : ''}</option>`).join('')}
       </select>
       <div class="sub-hint" id="gen-template-hint">${esc((curTpl && curTpl.hint) || '')}</div>
@@ -687,64 +776,64 @@ const Pages_generate = {
     const lockBanner = g.lock_id ? `
       <div class="lock-banner">
         <div class="lock-text">已锁定参考，只仿写这一条：<br>《${esc(g.lock_title || ('#' + g.lock_id))}》<br>（点「开始 AI 创作」生效，生成一次后自动解除）</div>
-        <button class="small" id="gen-unlock">解除锁定</button>
+        <button type="button" class="small" id="gen-unlock">解除锁定</button>
       </div>` : '';
     return `
     <div class="page">
       <div class="pg-head"><h1>AI 创作</h1><span class="sub">用库里文案做参考，让 AI 写出新文案</span></div>
       <div class="gen-body">
         <div class="card gen-form">
-          <div class="form-intro">「参考范围」只管从库里挑哪些文案喂给 AI；「输出方向」管写出来的文案给哪个产品、投哪个平台。留空 = 自动档，由 AI 自行判断。</div>
+          <div class="form-intro">「参考范围」决定给 AI 看哪些范例；「输出方向」决定写给哪个产品与平台。留空表示自动判断。</div>
           ${tplSelect}
           ${lockBanner}
-          <div class="section-title">① 参考范围（学谁）</div>
-          <label data-tip="只从这一个项目里挑参考文案；留空 = 库里所有项目的文案都能当参考">参考项目（留空 = 全部项目）</label>
+          <div class="section-title ${tpls.length ? '' : 'first'}">参考范围 <span class="sec-sub">决定学习样本</span></div>
+          <label for="gen-project" data-tip="只从这一个项目里挑参考文案；留空 = 库里所有项目的文案都能当参考">参考项目（留空 = 全部项目）</label>
           <select id="gen-project">${opts(o.project || [''], g.project)}</select>
-          <label data-tip="按归属筛参考文案：自家 / 对标品牌 / 跨行业参考 / 其他。留空 = 不限">参考归属</label>
+          <label for="gen-scope" data-tip="按归属筛参考文案：自家 / 对标品牌 / 跨行业参考 / 其他。留空 = 不限">参考归属</label>
           <select id="gen-scope">${opts(o.scope || [''], g.scope)}</select>
-          <label class="check" data-tip="勾上后按「参考范围」自动从文案库挑最合适的几条给 AI 当范例；不勾就只用你自己锁定的那一条"><input type="checkbox" id="gen-use-ref" ${g.use_ref ? 'checked' : ''}> 自动从数据库挑选参考文案</label>
+          <label class="check" data-tip="勾上后按「参考范围」自动从文案库挑最合适的几条给 AI 当范例；不勾就只用你自己锁定的那一条"><input type="checkbox" id="gen-use-ref" ${g.use_ref ? 'checked' : ''}><span>自动从数据库挑选参考文案</span></label>
           <div class="inline">
-            <label data-tip="喂给 AI 的参考文案条数。条数多风格更接近、消耗 token 更多；锁定了单独一条时这里不生效">参考数量</label>
+            <label for="gen-ref-count" data-tip="喂给 AI 的参考文案条数。条数多风格更接近、消耗 token 更多；锁定了单独一条时这里不生效">参考数量</label>
             <select id="gen-ref-count">${numOpts([0, 3, 5, 8, 10, 15, 20], g.ref_count)}</select>
           </div>
           <div class="sub-hint" id="gen-ref-hint">${g.lock_id ? `已锁定：只参考《${esc(g.lock_title)}》，参考数量不生效` : '参考文案按「参考范围」自动挑选'}</div>
 
-          <div class="section-title">② 输出方向（写成什么样）</div>
-          <label data-tip="写出来的文案给哪个产品用。填了会带出该产品的包装、配料、卖点和禁用写法；留空 = 不限定">输出产品（即产品线，留空 = 自动档）</label>
+          <div class="section-title">输出方向 <span class="sec-sub">决定目标与口吻</span></div>
+          <label for="gen-product" data-tip="写出来的文案给哪个产品用。填了会带出该产品的包装、配料、卖点和禁用写法；留空 = 不限定">输出产品（即产品线，留空 = 自动档）</label>
           <select id="gen-product">${opts(o.products || [''], g.product)}</select>
           <div class="grid-2">
-            <div><label data-tip="成片文案的体裁，比如信息流口播 / 种草 / 促销 / 剧情；留空 = AI 照参考文案自己判断">文案类型</label><select id="gen-type">${opts(o.copy_type || [''], g.copy_type)}</select></div>
-            <div><label data-tip="文案的说服套路：价格递进、痛点、对比、反转、福利、稀缺紧迫等；留空 = 自动">核心机制</label><select id="gen-mech">${opts(o.mechanism || [''], g.mechanism)}</select></div>
+            <div><label for="gen-type" data-tip="成片文案的体裁，比如信息流口播 / 种草 / 促销 / 剧情；留空 = AI 照参考文案自己判断">文案类型</label><select id="gen-type">${opts(o.copy_type || [''], g.copy_type)}</select></div>
+            <div><label for="gen-mech" data-tip="文案的说服套路：价格递进、痛点、对比、反转、福利、稀缺紧迫等；留空 = 自动">核心机制</label><select id="gen-mech">${opts(o.mechanism || [''], g.mechanism)}</select></div>
           </div>
           <div class="grid-2">
-            <div><label data-tip="投放平台（抖音 / 千川 / 快手 / 视频号 / 小红书），影响语气和尺度；留空 = 自动">平台</label><select id="gen-platform">${opts(o.platform || [''], g.platform)}</select></div>
-            <div><label data-tip="一次生成几条文案，每条之间用分割线隔开，方便你挑着用">生成条数</label><select id="gen-count">${numOpts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], g.count)}</select></div>
+            <div><label for="gen-platform" data-tip="投放平台（抖音 / 千川 / 快手 / 视频号 / 小红书），影响语气和尺度；留空 = 自动">平台</label><select id="gen-platform">${opts(o.platform || [''], g.platform)}</select></div>
+            <div><label for="gen-count" data-tip="一次生成几条文案，每条之间用分割线隔开，方便你挑着用">生成条数</label><select id="gen-count">${numOpts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], g.count)}</select></div>
           </div>
-          <label data-tip="你想强调什么就写在这儿（口味、性价比、送礼场景等），写清楚比写得多有用">创作需求</label>
+          <label for="gen-req" data-tip="你想强调什么就写在这儿（口味、性价比、送礼场景等），写清楚比写得多有用">创作需求</label>
           <textarea id="gen-req" rows="4" placeholder="例：突出性价比，前 3 秒直接抛价格">${esc(g.requirement)}</textarea>
 
           <div class="row-between">
-            <label data-tip="这一期真实的价格、赠品、活动。它是唯一被当成事实的内容，AI 不会自己编">本期机制（价格 / 赠品 / 活动）</label>
-            <button class="small" id="gen-last-deal">带出上期</button>
+            <label for="gen-deal" data-tip="这一期真实的价格、赠品、活动。它是唯一被当成事实的内容，AI 不会自己编">本期机制（价格 / 赠品 / 活动）</label>
+            <button type="button" class="small" id="gen-last-deal">带出上期</button>
           </div>
           <textarea id="gen-deal" rows="3">${esc(g.deal)}</textarea>
           <div class="sub-hint" id="gen-deal-tip">${esc(g.dealTip || '这里是唯一会被当成「事实」的东西。没有就填「无」——填了「无」，它一个字都不会提。')}</div>
 
-          <label class="check" data-tip="生成前把这些词写进禁止清单，生成后再复检扫描标红"><input type="checkbox" id="gen-compliance" ${g.compliance ? 'checked' : ''}> 违规词规避（生成前禁用 + 生成后复检）</label>
+          <label class="check" data-tip="生成前把这些词写进禁止清单，生成后再复检扫描标红"><input type="checkbox" id="gen-compliance" ${g.compliance ? 'checked' : ''}><span>违规词规避（生成前禁用 + 生成后复检）</span></label>
           <div class="sub-hint">${esc(S.complianceTip || '')}</div>
 
           <div class="inline">
-            <label class="check" data-tip="把金句库里启用的高频表达一并交给 AI，让写出来更像你们常说的话"><input type="checkbox" id="gen-golden" ${g.golden ? 'checked' : ''}> 附带金句</label>
-            <select id="gen-golden-count" data-tip="这次注入几条金句，条数越多越贴近原有口吻，也越容易重复">${numOpts([3, 5, 8, 12, 20], g.golden_count)}</select>
+            <label class="check" data-tip="把金句库里启用的高频表达一并交给 AI，让写出来更像你们常说的话"><input type="checkbox" id="gen-golden" ${g.golden ? 'checked' : ''}><span>附带金句</span></label>
+            <select id="gen-golden-count" aria-label="附带金句条数" data-tip="这次注入几条金句，条数越多越贴近原有口吻，也越容易重复">${numOpts([3, 5, 8, 12, 20], g.golden_count)}</select>
           </div>
           <div class="sub-hint">${esc(S.goldenTip || '')}</div>
 
-          ${isFixedTpl ? '' : `<label style="margin-top:6px" data-tip="决定 AI 抄参考文案抄得多深：只抄结构 / 结构加节奏 / 结构加表达逻辑">仿写强度</label>
-          <div class="radios-col">${Object.entries(ml).map(([k, v]) =>
-            `<label class="check" data-tip="${esc(MODE_TIPS[k] || '')}"><input type="radio" name="gen-mode" value="${k}" ${k === g.mode ? 'checked' : ''}> ${esc(v)}</label>`).join('')}</div>`}
+          ${isFixedTpl ? '' : `<span class="field-lbl" id="gen-mode-lbl" data-tip="决定 AI 抄参考文案抄得多深：只抄结构 / 结构加节奏 / 结构加表达逻辑">仿写强度</span>
+          <div class="radios-col" role="radiogroup" aria-labelledby="gen-mode-lbl">${Object.entries(ml).map(([k, v]) =>
+            `<label class="check" data-tip="${esc(MODE_TIPS[k] || '')}"><input type="radio" name="gen-mode" value="${k}" ${k === g.mode ? 'checked' : ''}><span>${esc(v)}</span></label>`).join('')}</div>`}
 
           <div class="gen-foot">
-            <button class="primary wide" id="gen-go" ${g.running ? 'disabled' : ''}>${g.running ? 'AI 创作中…' : '开始 AI 创作'}</button>
+            <button type="button" class="primary wide" id="gen-go" ${g.running ? 'disabled' : ''}>${g.running ? 'AI 创作中…' : '开始 AI 创作'}</button>
           </div>
         </div>
 
@@ -753,8 +842,8 @@ const Pages_generate = {
             <h2>生成结果</h2>
             <span class="hint" id="gen-info">${esc(g.info || '')}</span>
             <span class="grow"></span>
-            <button class="small" id="gen-replace" data-tip="把安全子集里的风险词（内置 + 自定义替换）一键换成推荐替代">一键替换风险词</button>
-            <button class="small" id="gen-save-all" data-tip="把右边所有生成结果存入文案库（精确重复的会跳过）">全部入库</button>
+            <button type="button" class="small" id="gen-replace" ${(g.results || []).length ? '' : 'disabled'} data-tip="把安全子集里的风险词（内置 + 自定义替换）一键换成推荐替代">一键替换风险词</button>
+            <button type="button" class="small" id="gen-save-all" ${(g.results || []).length ? '' : 'disabled'} data-tip="把右边所有生成结果存入文案库（精确重复的会跳过）">全部入库</button>
           </div>
           <pre class="out-pre ${g.output ? '' : 'placeholder'}" id="gen-output">${esc(g.output || '在左侧填好需求后点「开始 AI 创作」，\n写好的文案会显示在这里，可一键替换风险词、全部入库。')}</pre>
         </div>
@@ -917,22 +1006,23 @@ const Pages_analyze = {
       <div class="pg-head">
         <h1>AI 入库</h1>
         <span class="sub">粘贴爆款文案，AI 自动拆解成结构化字段再入库</span>
-        <span class="grow"></span>
-        <button id="an-batch" data-tip="把文案库里尚未拆解的文案逐条调用 AI 补全结构化字段">入库数据库已有的</button>
+        <div class="pg-actions">
+          <button type="button" id="an-batch" data-tip="把文案库里尚未拆解的文案逐条调用 AI 补全结构化字段">入库数据库已有的</button>
+        </div>
       </div>
       <div class="an-body">
         <div class="card an-left">
-          <label data-tip="直接粘贴完整口播稿。一次贴多条时，每条之间用单独一行 --- 隔开">粘贴文案（多条用单独一行 --- 分隔）</label>
+          <label for="an-input" data-tip="直接粘贴完整口播稿。一次贴多条时，每条之间用单独一行 --- 隔开">粘贴文案（多条用单独一行 --- 分隔）</label>
           <textarea id="an-input" placeholder="把爆款文案粘贴到这里">${esc(a.input)}</textarea>
-          <label data-tip="这条文案属于哪个产品线。选对了会归到对应项目下，方便以后按项目筛选和当参考">项目（可选，即产品线）</label>
+          <label for="an-product" data-tip="这条文案属于哪个产品线。选对了会归到对应项目下，方便以后按项目筛选和当参考">项目（可选，即产品线）</label>
           <select id="an-product">${opts(o.products || [''], a.product)}</select>
-          <label data-tip="不填就由 AI 自己判断体裁；已知是口播还是种草就先选好，拆得更准">文案类型（可选，留空由 AI 判断）</label>
+          <label for="an-type" data-tip="不填就由 AI 自己判断体裁；已知是口播还是种草就先选好，拆得更准">文案类型（可选，留空由 AI 判断）</label>
           <select id="an-type">${opts(o.copy_type || [''], a.copy_type)}</select>
-          <label data-tip="自家 = 我们自己写的；对标品牌 / 跨行业参考 = 抄来的外部爆款，只参考不直接用">归属（粘贴对标品牌 / 跨行业参考时改这里）</label>
+          <label for="an-scope" data-tip="自家 = 我们自己写的；对标品牌 / 跨行业参考 = 抄来的外部爆款，只参考不直接用">归属（粘贴对标品牌 / 跨行业参考时改这里）</label>
           <select id="an-scope">${opts(scopeList, a.scope, '（默认：自家）')}</select>
-          <label class="check" data-tip="先过本地词典再让 AI 复核，把明显打错的字改对。不想改动就取消勾选"><input type="checkbox" id="an-autofix" ${a.autofix ? 'checked' : ''}> 入库时自动纠正错别字（本地词典 + AI 复核）</label>
+          <label class="check" data-tip="先过本地词典再让 AI 复核，把明显打错的字改对。不想改动就取消勾选"><input type="checkbox" id="an-autofix" ${a.autofix ? 'checked' : ''}><span>入库时自动纠正错别字（本地词典 + AI 复核）</span></label>
           <div class="sub-hint">纠正记录会显示在结果卡片上，误纠可在「编辑」里改回</div>
-          <button class="primary wide" id="an-go" ${a.running ? 'disabled' : ''} style="margin-top:8px">${a.running ? '拆解中…' : 'AI 分析并入库'}</button>
+          <button type="button" class="primary wide" id="an-go" ${a.running ? 'disabled' : ''} style="margin-top:8px">${a.running ? '拆解中…' : 'AI 分析并入库'}</button>
         </div>
         <div class="card an-right">
           <div class="out-head"><h2>分析结果</h2><span class="hint">（AI 拆得不准可直接点「编辑」改）</span></div>
@@ -978,7 +1068,7 @@ function anCardHtml(r) {
   const head = [];
   head.push(`<span class="cid">#${r.cid}</span>`);
   if (r.fuzzy) {
-    head.push(`<span class="fuzzy-tag">⚠ 疑似与 #${r.fuzzy.id}《${esc(r.fuzzy.title)}》重复 ${Math.round((r.fuzzy.similarity || 0) * 100)}%</span>`);
+    head.push(`<span class="fuzzy-tag">疑似与 #${r.fuzzy.id}《${esc(r.fuzzy.title)}》重复 ${Math.round((r.fuzzy.similarity || 0) * 100)}%</span>`);
   }
   for (const key of ['product', 'copy_type', 'mechanism', 'platform']) {
     if (d[key]) head.push(`<span class="tag">${esc(d[key])}</span>`);
@@ -1001,9 +1091,9 @@ function anCardHtml(r) {
     <div class="top">${head.join('')}</div>
     ${lines.join('')}
     <div class="cc-ops">
-      <button class="small" data-act="edit" data-id="${r.cid}">编辑</button>
-      <button class="small" data-act="view" data-id="${r.cid}">查看</button>
-      <button class="small danger right" data-act="del" data-id="${r.cid}">删除</button>
+      <button type="button" class="small" data-act="edit" data-id="${r.cid}">编辑</button>
+      <button type="button" class="small" data-act="view" data-id="${r.cid}">查看</button>
+      <button type="button" class="small ghost ghost-danger right" data-act="del" data-id="${r.cid}">删除</button>
     </div>
   </div>`;
 }
@@ -1035,16 +1125,18 @@ function dupScreenDialog(screen) {
         }).join('')}
       </div>
       <div class="dlg-actions">
-        <button id="dup-cancel">取消</button>
-        <button id="dup-go" class="primary">继续拆解（未勾选的相似项跳过）</button>
+        <button type="button" id="dup-cancel" autofocus>取消</button>
+        <button type="button" id="dup-go" class="primary">继续拆解（未勾选的相似项跳过）</button>
       </div>`;
     openDialog('拆解前查重', html, 'warning', true);
-    $('dup-cancel').onclick = () => { closeDialog(); resolve(null); };
+    $('dup-cancel').onclick = () => { _dlgCancel = null; closeDialog(); resolve(null); };
     $('dup-go').onclick = () => {
       const keep = [...document.querySelectorAll('.dup-keep:checked')].map((x) => Number(x.dataset.idx));
+      _dlgCancel = null;
       closeDialog();
       resolve(keep);
     };
+    _dlgCancel = () => resolve(null);
   });
 }
 
@@ -1167,40 +1259,41 @@ const Pages_prompts = {
       <div class="pg-head">
         <h1>Prompt 模板</h1>
         <div class="pg-actions">
-          <button id="pm-refresh">刷新</button>
-          <button id="pm-new" class="primary">新建</button>
+          <button type="button" id="pm-refresh">刷新</button>
+          <button type="button" id="pm-new" class="primary">新建</button>
         </div>
       </div>
       <div class="split">
-        <div class="side-card">
+        <div class="side-card" role="listbox" aria-label="模板列表">
           ${pm.rows.length ? pm.rows.map((r) => {
-            const mark = r.is_default ? '★ ' : '';
+            const tag = r.is_default ? '<span class="def-tag">默认</span>' : '';
             const dis = r.enabled ? '' : '（停用）';
-            return `<button class="list-item ${r.id === pm.current ? 'active' : ''}" data-id="${r.id}">${esc(mark + r.name + dis)}</button>`;
+            const act = r.id === pm.current;
+            return `<button type="button" class="list-item ${act ? 'active' : ''}" aria-current="${act ? 'true' : 'false'}" data-id="${r.id}"><span class="li-txt">${esc(r.name + dis)}</span>${tag}</button>`;
           }).join('') : '<div class="empty">还没有模板</div>'}
         </div>
         <div class="edit-card">
           <div class="inline" style="flex-wrap:wrap">
-            <label>名称</label><input type="text" id="pm-name" style="width:220px" value="${esc(d.name || '')}">
-            <label>场景</label>
-            <select id="pm-scene" style="width:150px">
+            <label for="pm-name">名称</label><input type="text" id="pm-name" style="width:220px" value="${esc(d.name || '')}">
+            <label for="pm-scene">场景</label>
+            <select id="pm-scene" style="width:164px">
               <option value="generate" ${d.scene === 'generate' ? 'selected' : ''}>generate（创作）</option>
               <option value="analyze" ${d.scene === 'analyze' ? 'selected' : ''}>analyze（拆解）</option>
             </select>
             <span class="grow"></span>
-            <label class="check"><input type="checkbox" id="pm-enabled" ${d.enabled ? 'checked' : ''}> 启用</label>
+            <label class="check"><input type="checkbox" id="pm-enabled" ${d.enabled ? 'checked' : ''}><span>启用</span></label>
           </div>
-          <label>System 提示词</label>
+          <label for="pm-system">System 提示词</label>
           <textarea id="pm-system" rows="6">${esc(d.system || '')}</textarea>
-          <label>用户提示词模板（用 {变量名} 占位）</label>
+          <label for="pm-template">用户提示词模板（用 {变量名} 占位）</label>
           <textarea id="pm-template" class="tall" rows="10">${esc(d.template || '')}</textarea>
           <div class="vars-hint" id="pm-vars"></div>
           <div class="bar-row">
-            <button id="pm-save" class="primary">保存</button>
-            <button id="pm-default">设为默认</button>
-            <button id="pm-reset">恢复内置</button>
+            <button type="button" id="pm-save" class="primary">保存</button>
+            <button type="button" id="pm-default">设为默认</button>
+            <button type="button" id="pm-reset" class="ghost">恢复内置</button>
             <span class="grow"></span>
-            <button id="pm-del">删除</button>
+            <button type="button" id="pm-del" class="ghost ghost-danger">删除</button>
           </div>
         </div>
       </div>
@@ -1288,7 +1381,9 @@ function updateVarsHint() {
   for (const m of el.value.matchAll(/\{(\w+)\}/g)) {
     if (!names.includes(m[1])) names.push(m[1]);
   }
-  hint.textContent = '检测到的变量：' + (names.length ? names.map((n) => `{ ${n} }`).join('、') : '无');
+  hint.innerHTML = '<span>检测到的变量：</span>' + (names.length
+    ? names.map((n) => `<code>{${esc(n)}}</code>`).join('')
+    : '<span>无</span>');
 }
 
 /* ================= 页面 5：产品资料 ================= */
@@ -1332,28 +1427,30 @@ const Pages_products = {
       <div class="pg-head">
         <h1>产品资料</h1>
         <div class="pg-actions">
-          <button id="pd-refresh">刷新</button>
-          <button id="pd-new" class="primary">新建</button>
+          <button type="button" id="pd-refresh">刷新</button>
+          <button type="button" id="pd-new" class="primary">新建</button>
         </div>
       </div>
-      <div class="hint" style="line-height:1.8">这一页只写「长期不变」的事实：叫什么、什么包装、多少克、什么配料、卖什么点。<br>
-      价格、赠品、活动是每期都变的，别写在这儿 —— 生成时在「本期机制」里填，点「带出上期」把上次那套带出来改一改就行。</div>
+      <div class="hint" style="line-height:1.7">这一页只写长期不变的事实（品名、包装、克重、配料、卖点）。每期变动的价格与赠品在「AI 创作 → 本期机制」里填。</div>
       <div class="split">
-        <div class="side-card">
-          ${pd.rows.length ? pd.rows.map((r) =>
-            `<button class="list-item ${r.id === pd.current ? 'active' : ''}" data-id="${r.id}">${esc(r.name + (r.enabled ? '' : '（停用）'))}</button>`).join('')
+        <div class="side-card" role="listbox" aria-label="产品列表">
+          ${pd.rows.length ? pd.rows.map((r) => {
+            const act = r.id === pd.current;
+            return `<button type="button" class="list-item ${act ? 'active' : ''}" aria-current="${act ? 'true' : 'false'}" data-id="${r.id}"><span class="li-txt">${esc(r.name + (r.enabled ? '' : '（停用）'))}</span></button>`;
+          }).join('')
             : '<div class="empty">还没有产品资料</div>'}
         </div>
         <div class="edit-card">
-          ${PD_FIELDS.map(([key, label, tall]) => tall
-            ? `<label>${esc(label)}</label><textarea id="pd-${key}" rows="2">${esc(d[key] || '')}</textarea>`
-            : `<label>${esc(label)}</label><input type="text" id="pd-${key}" value="${esc(d[key] || '')}">`
-          ).join('')}
-          <label class="check" style="margin-top:6px"><input type="checkbox" id="pd-enabled" ${d.enabled === undefined || d.enabled ? 'checked' : ''}> 启用（会出现在生成页的产品下拉里）</label>
+          ${PD_FIELDS.map(([key, label, tall]) => {
+            const isReq = key === 'name';
+            if (tall) return `<label for="pd-${key}">${esc(label)}</label><textarea id="pd-${key}" rows="2">${esc(d[key] || '')}</textarea>`;
+            return `<label for="pd-${key}">${esc(label)}${isReq ? '<span aria-hidden="true"> *</span>' : ''}</label><input type="text" id="pd-${key}" value="${esc(d[key] || '')}" ${isReq ? 'required aria-describedby="pd-name-err"' : ''}>${isReq ? '<div id="pd-name-err" class="field-err hidden" role="alert"></div>' : ''}`;
+          }).join('')}
+          <label class="check" style="margin-top:6px"><input type="checkbox" id="pd-enabled" ${d.enabled === undefined || d.enabled ? 'checked' : ''}><span>启用（会出现在生成页的产品下拉里）</span></label>
           <div class="bar-row">
-            <button id="pd-save" class="primary">保存</button>
+            <button type="button" id="pd-save" class="primary">保存</button>
             <span class="grow"></span>
-            <button id="pd-del">删除</button>
+            <button type="button" id="pd-del" class="ghost ghost-danger">删除</button>
           </div>
         </div>
       </div>
@@ -1373,12 +1470,26 @@ const Pages_products = {
       const el = $('pd-' + key);
       if (el) el.addEventListener('input', sync);
     });
+    const pdNameEl = $('pd-name');
+    const pdNameErr = $('pd-name-err');
+    if (pdNameEl) {
+      pdNameEl.addEventListener('input', () => {
+        if (pdNameEl.value.trim()) {
+          pdNameEl.removeAttribute('aria-invalid');
+          if (pdNameErr) { pdNameErr.textContent = ''; pdNameErr.classList.add('hidden'); }
+        }
+      });
+    }
     $('pd-enabled').addEventListener('change', sync);
     $('pd-refresh').onclick = () => switchPage('products');
     $('pd-new').onclick = () => { pd.current = null; pd.draft = {}; render(); };
     $('pd-save').onclick = async () => {
       sync();
-      if (!(pd.draft.name || '').trim()) return alertMsg('缺少名称', '产品名不能空', 'warning');
+      if (!(pd.draft.name || '').trim()) {
+        if (pdNameEl) { pdNameEl.setAttribute('aria-invalid', 'true'); pdNameEl.focus(); }
+        if (pdNameErr) { pdNameErr.textContent = '请输入产品名称后再保存'; pdNameErr.classList.remove('hidden'); }
+        return;
+      }
       const res = await W().save_product({ ...pd.draft, id: pd.current || null });
       if (!res || !res.ok) return alertMsg('保存失败', esc(res ? res.msg : ''), 'warning');
       pd.current = res.id;
@@ -1423,36 +1534,36 @@ const Pages_compliance = {
       <div class="pg-head">
         <h1>合规词库</h1>
         <div class="pg-actions">
-          <button id="cmp-reset">清空自定义</button>
-          <button id="cmp-save" class="primary">保存</button>
+          <button type="button" id="cmp-reset" class="ghost ghost-danger">清空自定义</button>
+          <button type="button" id="cmp-save" class="primary">保存</button>
         </div>
       </div>
       <div class="cmp-stat">${esc(statText)}</div>
       <div class="cmp-grid3">
         <div class="cmp-card">
-          <h3>自定义高危词</h3>
+          <h3><label for="cmp-high">自定义高危词</label></h3>
           <div class="sub-hint">生成前强制禁用，生成后标红。每行一个或逗号分隔</div>
           <textarea id="cmp-high">${esc((custom.high || []).join('\n'))}</textarea>
         </div>
         <div class="cmp-card">
-          <h3>自定义中危词</h3>
+          <h3><label for="cmp-medium">自定义中危词</label></h3>
           <div class="sub-hint">生成前一并禁用，生成后提示。适合行业特有敏感词</div>
           <textarea id="cmp-medium">${esc((custom.medium || []).join('\n'))}</textarea>
         </div>
         <div class="cmp-card">
-          <h3>白名单</h3>
+          <h3><label for="cmp-allow">白名单</label></h3>
           <div class="sub-hint">内置词库里命中、但你确实要用的词，写这里即可豁免</div>
           <textarea id="cmp-allow">${esc((custom.allow || []).join('\n'))}</textarea>
         </div>
       </div>
       <div class="cmp-grid2">
         <div class="cmp-card">
-          <h3>自定义替换</h3>
+          <h3><label for="cmp-repl">自定义替换</label></h3>
           <div class="sub-hint">每行一条「禁用词-&gt;替代1/替代2」，替代词会注入生成 Prompt、并在复检时提示。例：减肥-&gt;体重管理/掉秤</div>
           <textarea id="cmp-repl">${esc(c.custom_repl || '')}</textarea>
         </div>
         <div class="cmp-card">
-          <h3>内置对照表（合并自定义后生效）</h3>
+          <h3><label for="cmp-view">内置对照表（合并自定义后生效）</label></h3>
           <div class="sub-hint">生成时 AI 会优先用右边的说法改写；只读预览，改不了的话在左边加同名词条覆盖</div>
           <textarea id="cmp-view" readonly>${esc(c.builtin_repl || '')}</textarea>
         </div>
@@ -1502,33 +1613,33 @@ const Pages_golden = {
         <h1>金句库</h1>
         <span class="sub">从文案库里找出反复出现的表达，创作时可注入给 AI</span>
         <div class="pg-actions">
-          <button id="gd-clear">清空</button>
-          <button id="gd-scan" class="primary" ${g.scanning ? 'disabled' : ''}>${g.scanning ? '扫描中…' : '开始扫描'}</button>
+          <button type="button" id="gd-clear" class="ghost ghost-danger">清空</button>
+          <button type="button" id="gd-scan" class="primary" ${g.scanning ? 'disabled' : ''}>${g.scanning ? '扫描中…' : '开始扫描'}</button>
         </div>
       </div>
       <div class="golden-bar">
         <div class="row">
-          <label>最少出现在几条文案里</label>
+          <label for="gd-min-copy">最少出现在几条文案里</label>
           <select id="gd-min-copy">${numOpts([2, 3, 4, 5, 8], g.min_copy)}</select>
-          <label>最短长度</label>
+          <label for="gd-min-len">最短长度</label>
           <select id="gd-min-len">${numOpts([4, 5, 6, 8, 10], g.min_len)}</select>
-          <label>最多保留</label>
+          <label for="gd-limit">最多保留</label>
           <select id="gd-limit">${numOpts([50, 100, 200, 300], g.limit)}</select>
         </div>
         <div class="row">
-          <input type="text" id="gd-new" placeholder="手动添加金句，回车即可加入">
-          <button id="gd-add">添加</button>
+          <input type="text" id="gd-new" aria-label="手动添加金句" placeholder="手动添加金句，回车即可加入">
+          <button type="button" id="gd-add">添加</button>
           <span class="grow"></span>
           <span class="hint" id="gd-stat">共 ${g.total} 条，启用 ${g.enabled} 条</span>
         </div>
       </div>
       ${g.rows.length ? `<div class="golden-batch">
-        <label class="check"><input type="checkbox" id="gd-sel-all" ${allSel ? 'checked' : ''}> 全选</label>
+        <label class="check"><input type="checkbox" id="gd-sel-all" ${allSel ? 'checked' : ''}><span>全选</span></label>
         <span class="sel-count" id="gd-sel-count">已选 ${sel.length} / ${g.rows.length} 条</span>
         <span class="grow"></span>
-        <button class="small" id="gd-batch-on" ${sel.length ? '' : 'disabled'}>批量启用</button>
-        <button class="small" id="gd-batch-off" ${sel.length ? '' : 'disabled'}>批量停用</button>
-        <button class="small danger" id="gd-batch-del" ${sel.length ? '' : 'disabled'}>批量删除</button>
+        <button type="button" class="small" id="gd-batch-on" ${sel.length ? '' : 'disabled'}>批量启用</button>
+        <button type="button" class="small" id="gd-batch-off" ${sel.length ? '' : 'disabled'}>批量停用</button>
+        <button type="button" class="small danger" id="gd-batch-del" ${sel.length ? '' : 'disabled'}>批量删除</button>
       </div>` : ''}
       <div class="golden-grid" id="gd-list">
         ${g.rows.length ? g.rows.map(goldenCardHtml).join('')
@@ -1557,7 +1668,7 @@ const Pages_golden = {
       switchPage('golden');
     };
     $('gd-add').onclick = addGolden;
-    $('gd-new').onkeydown = (e) => { if (e.key === 'Enter') addGolden(); };
+    $('gd-new').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) addGolden(); };
 
     if ($('gd-sel-all')) $('gd-sel-all').onchange = (e) => {
       S.ui.goldenSel = e.target.checked ? g.rows.map((r) => r.id) : [];
@@ -1633,14 +1744,14 @@ function goldenCardHtml(row) {
   if (row.source_type === 'manual') meta += ' · 手动添加';
   return `<div class="golden-card ${enabled ? '' : 'disabled'}">
     <div class="top">
-      <label class="check gcheck"><input type="checkbox" class="gd-pick" data-id="${row.id}" ${picked ? 'checked' : ''}></label>
+      <label class="check gcheck"><input type="checkbox" class="gd-pick" aria-label="选择金句：${esc(short(row.phrase || '', 20))}" data-id="${row.id}" ${picked ? 'checked' : ''}></label>
       <span class="phrase">${esc(row.phrase || '')}</span>
       <span class="meta">${esc(meta)}</span>
     </div>
     <div class="ops">
-      <button class="small" data-act="toggle" data-id="${row.id}">${enabled ? '停用' : '启用'}</button>
-      <button class="small" data-act="copy" data-phrase="${esc(row.phrase || '')}">复制</button>
-      <button class="small danger right" data-act="del" data-id="${row.id}">删除</button>
+      <button type="button" class="small" data-act="toggle" data-id="${row.id}">${enabled ? '停用' : '启用'}</button>
+      <button type="button" class="small" data-act="copy" data-phrase="${esc(row.phrase || '')}">复制</button>
+      <button type="button" class="small ghost ghost-danger right" data-act="del" data-id="${row.id}">删除</button>
     </div>
   </div>`;
 }
@@ -1688,16 +1799,17 @@ const Pages_history = {
       <div class="pg-head">
         <h1>生成记录</h1>
         <div class="pg-actions">
-          <button id="his-refresh">刷新</button>
-          <button id="his-clear">清空记录</button>
+          <button type="button" id="his-refresh">刷新</button>
+          <button type="button" id="his-clear" class="ghost ghost-danger">清空记录</button>
         </div>
       </div>
       <div class="split">
-        <div class="side-card">
+        <div class="side-card" role="listbox" aria-label="生成记录列表">
           ${h.rows.length ? h.rows.map((r) => {
             const tag = r.ok ? '成功' : '失败';
+            const act = r.id === h.selected;
             const label = `${(r.created_at || '').slice(5, 16)}  ${tag}  ${short(r.requirement || '', 16)}`;
-            return `<button class="his-row ${r.id === h.selected ? 'active' : ''} ${r.ok ? '' : 'fail'}" data-id="${r.id}">${esc(label)}</button>`;
+            return `<button type="button" class="his-row ${act ? 'active' : ''} ${r.ok ? '' : 'fail'}" aria-current="${act ? 'true' : 'false'}" data-id="${r.id}">${esc(label)}</button>`;
           }).join('') : '<div class="empty">暂无生成记录</div>'}
         </div>
         <div class="edit-card" id="his-detail">
@@ -1748,17 +1860,17 @@ function genDetailHtml(row) {
   const refIds = row.ref_ids_list || [];
   return `
     <div class="gd-sec">
-      <div class="gd-sec-head"><h4>① 这次生成</h4><span class="grow"></span><span class="hint">#${row.id || ''}</span></div>
+      <div class="gd-sec-head"><h3>生成概览</h3><span class="grow"></span><span class="hint">#${row.id || ''}</span></div>
       <div class="gd-kv">
         <span>时间：<b>${esc(row.created_at || '—')}</b></span>
         <span>模型：<b>${esc(row.model || '—')}</b></span>
-        <span>状态：<b style="color:${row.ok ? 'var(--accent)' : 'var(--warn)'}">${row.ok ? '成功' : '失败'}</b></span>
+        <span>状态：<b class="${row.ok ? 'st-ok' : 'st-fail'}">${row.ok ? '成功' : '失败'}</b></span>
         <span>耗时：<b>${row.elapsed_ms || 0} ms</b></span>
         <span>tokens：<b>${row.tokens_in || 0} in / ${row.tokens_out || 0} out</b></span>
       </div>
     </div>
     <div class="gd-sec">
-      <div class="gd-sec-head"><h4>② 当时的要求</h4><span class="grow"></span><button class="small" id="his-copy-req">复制需求</button></div>
+      <div class="gd-sec-head"><h3>创作要求</h3><span class="grow"></span><button type="button" class="small" id="his-copy-req">复制需求</button></div>
       <pre class="gd-text">${esc(row.requirement || '（没填需求）')}</pre>
       ${(fparts.length || refIds.length) ? `<div class="gd-kv" style="margin-top:6px">
         ${fparts.length ? `<span>筛选条件：<b>${esc(fparts.join('  '))}</b></span>` : ''}
@@ -1766,9 +1878,9 @@ function genDetailHtml(row) {
       </div>` : ''}
     </div>
     <div class="gd-sec">
-      <div class="gd-sec-head"><h4>③ 生成结果</h4><span class="grow"></span><button class="small" id="his-copy-result">复制结果</button></div>
+      <div class="gd-sec-head"><h3>生成结果</h3><span class="grow"></span><button type="button" class="small" id="his-copy-result">复制结果</button></div>
       <pre class="gd-text ${row.result ? '' : 'muted'}">${esc(row.result || '(无结果)')}</pre>
-      ${row.error ? `<div class="gd-sec-head" style="margin-top:10px"><h4 style="color:var(--danger-soft)">错误信息</h4></div><pre class="gd-text" style="color:var(--danger-soft)">${esc(row.error)}</pre>` : ''}
+      ${row.error ? `<div class="gd-sec-head" style="margin-top:10px"><h3>错误信息</h3></div><pre class="gd-text err">${esc(row.error)}</pre>` : ''}
     </div>`;
 }
 
@@ -1784,24 +1896,24 @@ const Pages_settings = {
     <div class="page">
       <div class="pg-head"><h1>AI 设置</h1></div>
       <div class="card set-card">
-        <label data-tip="大模型接口地址。DeepSeek 填 https://api.deepseek.com，其它兼容 OpenAI 接口的服务填各自的地址">Base URL</label>
-        <input type="text" id="set-base" value="${esc(s.base_url || '')}" placeholder="https://api.deepseek.com">
-        <label data-tip="模型名。DeepSeek 用 deepseek-chat；火山方舟要填 Endpoint ID">模型名称</label>
-        <input type="text" id="set-model" value="${esc(s.model || '')}" placeholder="deepseek-chat">
-        <label data-tip="接口密钥。保存后用 Windows 账户加密存在本地，输入框不会再显示原文；留空表示不改">API Key</label>
-        <input type="password" id="set-key" placeholder="留空则不修改" value="">
+        <label for="set-base" data-tip="大模型接口地址。DeepSeek 填 https://api.deepseek.com，其它兼容 OpenAI 接口的服务填各自的地址">Base URL</label>
+        <input type="text" id="set-base" value="${esc(s.base_url || '')}" placeholder="https://api.deepseek.com" spellcheck="false" autocomplete="off">
+        <label for="set-model" data-tip="模型名。DeepSeek 用 deepseek-chat；火山方舟要填 Endpoint ID">模型名称</label>
+        <input type="text" id="set-model" value="${esc(s.model || '')}" placeholder="deepseek-chat" spellcheck="false" autocomplete="off">
+        <label for="set-key" data-tip="接口密钥。保存后用 Windows 账户加密存在本地，输入框不会再显示原文；留空表示不改">API Key</label>
+        <input type="password" id="set-key" placeholder="留空则不修改" value="" autocomplete="new-password" aria-describedby="set-key-tip">
         <div class="sub-hint" id="set-key-tip">${esc(s.key_tip || '')}</div>
         <div class="set-nums">
-          <div><label data-tip="0 最稳定、最保守；拆解建议 0.3，创作建议 0.7-0.9。越高越发散，也越容易胡说">Temperature</label><input type="text" id="set-temp" value="${esc(s.temperature || '')}"></div>
-          <div><label data-tip="单次回答最多输出多少 token。写长了被截断就把它调大，比如 4000 / 8000">最大输出</label><input type="text" id="set-max" value="${esc(s.max_tokens || '')}"></div>
-          <div><label data-tip="一次请求最多等多久（秒）。网络慢或一次生成很多条时调大，比如 90 / 180">超时(秒)</label><input type="text" id="set-timeout" value="${esc(s.timeout || '')}"></div>
+          <div><label for="set-temp" data-tip="0 最稳定、最保守；拆解建议 0.3，创作建议 0.7-0.9。越高越发散，也越容易胡说">Temperature</label><input type="text" id="set-temp" inputmode="decimal" value="${esc(s.temperature || '')}"></div>
+          <div><label for="set-max" data-tip="单次回答最多输出多少 token。写长了被截断就把它调大，比如 4000 / 8000">最大输出</label><input type="text" id="set-max" inputmode="numeric" value="${esc(s.max_tokens || '')}"></div>
+          <div><label for="set-timeout" data-tip="一次请求最多等多久（秒）。网络慢或一次生成很多条时调大，比如 90 / 180">超时（秒）</label><input type="text" id="set-timeout" inputmode="numeric" value="${esc(s.timeout || '')}"></div>
         </div>
         <div class="bar-row">
-          <button id="set-test" class="primary" data-tip="用当前填的地址 / Key / 模型发一个很小的请求，确认能不能正常调通">测试连接</button>
-          <button id="set-save" data-tip="保存并立即生效，不用关窗口">保存</button>
-          <button id="set-clear" data-tip="删掉本地保存的 Key，之后要重新填才能调用 AI">清除 Key</button>
+          <button type="button" id="set-save" class="primary" data-tip="保存并立即生效，不用关窗口">保存设置</button>
+          <button type="button" id="set-test" data-tip="用当前填的地址 / Key / 模型发一个很小的请求，确认能不能正常调通">测试连接</button>
           <span class="grow"></span>
-          <span class="hint" id="set-status"></span>
+          <span class="hint" id="set-status" aria-live="polite"></span>
+          <button type="button" id="set-clear" class="ghost ghost-danger" data-tip="删掉本地保存的 Key，之后要重新填才能调用 AI">清除 Key</button>
         </div>
       </div>
       <div class="set-tip">说明
