@@ -27,26 +27,30 @@ function previewKey(cfg) {
 let ITEM_STATE = {};       // 行号 → pending|run|ok|fail|stop
 let DONE_N = 0;
 let THEME = 'dark';
-let LOG_OPEN = true;
+let LOG_OPEN = false;
+let MISSING_OPEN = false;
 let ARCHIVES = { projects: [], last_active: '' };   // 项目档案列表（data/projects.json）
 let ARCH_SEL = '';         // 当前选中的档案 id
 let PRECHECK = null;       // 最近一次生成前检查结果 {date_fix, sources, warnings, out}
 let _dlgCancel = null;     // 弹窗被关掉（X / 遮罩）时调用的回调，让等待中的 Promise 结束
 
-/* 类型 → 颜色（片段色块） */
+/* 类型 → 颜色（克制和谐的剪辑轨道色系） */
 const TYPE_COLOR = {
-  opener: '#f0b357',
-  gift: '#a08cff',
-  promo: '#f2728c',
-  speech_promo: '#f08fb0',
-  speech_mechanism: '#4fd6c4',
-  speech_gift: '#b9a6ff',
-  seed: '#86d26b',
+  opener: '#e5a93c',
+  gift: '#9b87f5',
+  promo: '#ef6b82',
+  speech_promo: '#e8799b',
+  speech_mechanism: '#38bdf8',
+  speech_gift: '#a78bfa',
+  seed: '#4cc38a',
   mechanism: '#2dd4bf',
-  nostalgia: '#c9a227',
-  celebrity: '#f2a65a',
-  normal: '#7f93ab',
+  nostalgia: '#d4a74a',
+  celebrity: '#f0945a',
+  normal: '#7b8aa0',
 };
+
+const ICON_SUN = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
+const ICON_MOON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
 /* ---------------- 工具 ---------------- */
 function esc(s) {
@@ -66,6 +70,20 @@ function typeCn(k) {
   return (APP && APP.type_cn && APP.type_cn[k]) || k;
 }
 
+function typeColorByLabel(label) {
+  if (TYPE_COLOR[label]) return TYPE_COLOR[label];
+  const map = (APP && APP.type_cn) || {};
+  for (const [k, v] of Object.entries(map)) {
+    if (v === label) return typeColor(k);
+  }
+  const fallback = {
+    '开头': 'opener', '赠品': 'gift', '促销': 'promo',
+    '口播促销': 'speech_promo', '口播机制': 'speech_mechanism', '口播赠品': 'speech_gift',
+    '种草': 'seed', '机制': 'mechanism', '怀旧': 'nostalgia', '明星背书': 'celebrity',
+  };
+  return fallback[label] ? typeColor(fallback[label]) : '#7b8aa0';
+}
+
 function fmtSize(bytes) {
   if (!bytes) return '0 B';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -77,6 +95,11 @@ function fmtSize(bytes) {
 function splitPath(p) { return String(p).replace(/\\/g, '/').split('/').filter(Boolean); }
 function baseName(p) { const a = splitPath(p); return a.length ? a[a.length - 1] : String(p); }
 function parentShort(p) { const a = splitPath(p); return a.length >= 2 ? a[a.length - 2] : ''; }
+function shortTailPath(p, keep = 3) {
+  const parts = splitPath(p);
+  if (parts.length <= keep) return String(p || '');
+  return '…\\' + parts.slice(-keep).join('\\');
+}
 
 function setRadio(name, value) {
   const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
@@ -120,7 +143,7 @@ function applyTheme(t) {
   try { localStorage.setItem('xf_theme', THEME); } catch (e) {}
   const icon = $('theme-icon');
   const btn = $('btn-theme');
-  if (icon) icon.textContent = THEME === 'dark' ? '☀' : '☾';
+  if (icon) icon.innerHTML = THEME === 'dark' ? ICON_SUN : ICON_MOON;
   if (btn) btn.setAttribute('data-tip', THEME === 'dark' ? '切换到亮色皮肤' : '切换到暗色皮肤');
 }
 
@@ -426,11 +449,13 @@ function toggleFormulaHelp() {
   if (!box.classList.contains('hidden')) {
     box.classList.add('hidden');
     btn.textContent = '查看公式说明';
+    btn.setAttribute('aria-expanded', 'false');
     return;
   }
   box.textContent = formulaHelpText($('formula-type').value);
   box.classList.remove('hidden');
   btn.textContent = '收起公式说明';
+  btn.setAttribute('aria-expanded', 'true');
 }
 
 /* ---------------- 素材目录 ---------------- */
@@ -647,10 +672,12 @@ function resetStats(keepText) {
   DONE_N = 0;
   $('stat-valid').textContent = '0';
   $('stat-missing').textContent = '0';
+  $('stat-missing').classList.remove('is-warn');
   $('stat-files').textContent = '0';
   $('stat-size').textContent = '0 B';
   $('est-line').textContent = '添加素材目录后自动统计';
   $('type-tags').innerHTML = '';
+  MISSING_OPEN = false;
   $('btn-mat-detail').disabled = true;
   $('pg-done').textContent = '0';
   $('pg-total').textContent = '0';
@@ -676,21 +703,49 @@ function renderAnalyze(d) {
   }
 
   $('stat-valid').textContent = d.valid;
-  $('stat-missing').textContent = d.missing.length;
+  const missCount = (d.missing || []).length;
+  const missEl = $('stat-missing');
+  missEl.textContent = missCount;
+  missEl.classList.toggle('is-warn', missCount > 0);
   $('stat-files').textContent = d.total_files;
   $('stat-size').textContent = fmtSize(d.size);
 
+  const hText = String(d.health || '');
+  const hCls = /危险|极低|不足/.test(hText) ? 'health-bad' : (/警告|偏低|注意/.test(hText) ? 'health-warn' : 'health-ok');
   $('est-line').innerHTML =
     `预估可生成 <strong>${d.est}</strong> 条 · 单素材复用上限 <strong>${d.max_use}</strong>` +
-    ` · ${esc(d.health || '')}（${esc(d.health_desc || '')}）`;
+    (hText ? ` · <span class="health-pill ${hCls}">${esc(hText)}</span><span class="health-desc">${esc(d.health_desc || '')}</span>` : '');
 
-  const tc = d.type_count || {};
-  const tags = Object.entries(tc).map(([k, v]) =>
-    `<span class="type-tag"><b>${esc(k)}</b> ${v}</span>`).join('');
-  const miss = (d.missing || []).map((m) =>
-    `<span class="type-tag zero">缺 ${esc(m)}</span>`).join('');
-  $('type-tags').innerHTML = tags + miss;
+  renderTypeTags(d.type_count || {}, d.missing || []);
   $('btn-mat-detail').disabled = false;
+}
+
+function renderTypeTags(tc, missing) {
+  const box = $('type-tags');
+  if (!box) return;
+  const tags = Object.entries(tc).map(([k, v]) => {
+    const col = typeColorByLabel(k);
+    return `<span class="type-tag"><i class="t-dot" style="background:${col}"></i>${esc(k)}<b>${v}</b></span>`;
+  }).join('');
+
+  let missHtml = '';
+  if (missing && missing.length) {
+    const tipList = missing.join('、');
+    const toggleBtn = `<button type="button" class="type-tag miss-toggle ${MISSING_OPEN ? 'open' : ''}" id="btn-miss-toggle" aria-expanded="${MISSING_OPEN}" title="缺失类型：${esc(tipList)}">缺 ${missing.length} 类 <span class="chev" aria-hidden="true">${MISSING_OPEN ? '▴' : '▾'}</span></button>`;
+    const detail = MISSING_OPEN
+      ? missing.map((m) => `<span class="type-tag zero">缺 ${esc(m)}</span>`).join('')
+      : '';
+    missHtml = toggleBtn + detail;
+  }
+
+  box.innerHTML = tags + missHtml;
+  const btn = $('btn-miss-toggle');
+  if (btn) {
+    btn.onclick = () => {
+      MISSING_OPEN = !MISSING_OPEN;
+      renderTypeTags(tc, missing);
+    };
+  }
 }
 
 /* ---------------- 素材明细（弹窗） ---------------- */
@@ -704,17 +759,17 @@ async function openMatDetail() {
     if (ia !== ib) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     return String(a.name).localeCompare(String(b.name));
   });
-  let html = '<div class="mat-detail"><table><tr><th>素材名称</th><th>类型</th><th>时长</th><th>权重</th></tr>';
+  let html = '<div class="mat-detail" tabindex="0" role="region" aria-label="素材明细表"><table><caption class="visually-hidden">素材明细表</caption><thead><tr><th scope="col">素材名称</th><th scope="col">类型</th><th scope="col" class="num">时长</th><th scope="col" class="num">权重</th></tr></thead><tbody>';
   for (const r of rows) {
     html += `<tr>
       <td class="nm" title="${esc(r.path || '')}">${esc(r.name)}</td>
-      <td class="tp">${esc(r.type)}</td>
-      <td>${esc(r.dur)}s</td>
-      <td>${esc(r.weight)}</td>
+      <td><span class="tp-pill">${esc(r.type)}</span></td>
+      <td class="num">${esc(r.dur)}s</td>
+      <td class="num">${esc(r.weight)}</td>
     </tr>`;
   }
-  html += '</table></div>';
-  html += `<div class="dlg-actions"><button id="md-close">关闭</button></div>`;
+  html += '</tbody></table></div>';
+  html += `<div class="dlg-actions"><button type="button" id="md-close" autofocus>关闭</button></div>`;
   openDialog(`素材明细（${rows.length} 条）`, html, 'info', true);
   $('md-close').onclick = closeDialog;
 }
@@ -781,8 +836,11 @@ function rowHtml(c) {
   const segHtml = segs.map((s) => {
     const col = typeColor(s.k);
     const flex = (0.6 + 0.9 * ((Number(s.d) || 1) / maxD)).toFixed(2);
-    return `<div class="seg" style="--c:${col};--ca:${hexA(col, .15)};--cb:${hexA(col, .42)};flex:${flex}" title="${esc(s.t)} · ${esc(s.n)} · ${esc(s.d)}s">
-      <span class="ty">${esc(s.t)}</span><span class="nm">${esc(s.n)}</span></div>`;
+    const durTxt = (s.d !== undefined && s.d !== null && s.d !== '') ? `${s.d}s` : '';
+    return `<div class="seg" style="--c:${col};--ca:${hexA(col, .10)};flex:${flex}" title="${esc(s.t)} · ${esc(s.n)}${durTxt ? ' · ' + esc(durTxt) : ''}">
+      <div class="seg-top"><span class="ty">${esc(s.t)}</span>${durTxt ? `<span class="sd">${esc(durTxt)}</span>` : ''}</div>
+      <span class="nm">${esc(s.n)}</span>
+    </div>`;
   }).join('');
   const idx = String(c.i).padStart(2, '0');
   return `<div class="prow" data-i="${c.i}" data-state="pending" title="${esc(c.name ? ('输出：' + c.name) : '')}">
@@ -905,16 +963,38 @@ function setRunning(on) {
   $('btn-scan').disabled = on;
 }
 
+function setLogOpen(open) {
+  const box = $('log-box');
+  const btn = $('btn-log-toggle');
+  if (!box) return;
+  LOG_OPEN = !!open;
+  box.classList.toggle('collapsed', !LOG_OPEN);
+  if (btn) {
+    btn.textContent = LOG_OPEN ? '收起日志' : '展开日志';
+    btn.setAttribute('aria-expanded', String(LOG_OPEN));
+  }
+  if (LOG_OPEN) box.scrollTop = box.scrollHeight;
+}
+
 function appendLog(msg) {
   const box = $('log-box');
   const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
   const div = document.createElement('div');
   div.textContent = msg;
-  if (/❌|错误|失败|Error|Traceback/.test(msg)) div.className = 'line-err';
-  else if (/✅/.test(msg)) div.className = 'line-ok';
+  const isErr = /❌|错误|失败|Error|Traceback/.test(msg);
+  const isOk = /✅/.test(msg);
+  if (isErr) div.className = 'line-err';
+  else if (isOk) div.className = 'line-ok';
   box.appendChild(div);
   while (box.childElementCount > 600) box.removeChild(box.firstChild);
   if (atBottom) box.scrollTop = box.scrollHeight;
+  const prev = $('log-preview');
+  if (prev) {
+    const oneLine = String(msg).replace(/\s+/g, ' ').trim();
+    prev.textContent = oneLine || '空闲';
+    prev.classList.toggle('is-err', isErr);
+    prev.classList.toggle('is-ok', !isErr && isOk);
+  }
 }
 
 function buildRulePreview(cfg) {
@@ -1062,6 +1142,7 @@ async function doStart() {
     RUNNING = true;
     setRunning(true);
     $('log-box').innerHTML = '';
+    setLogOpen(true);
     setProgress(0);
     $('status-detail').textContent = '';
     $('status-text').textContent = '准备中…';
@@ -1085,37 +1166,64 @@ async function stopGen() {
   await W().stop();
 }
 
-/* ---------------- 弹窗 ---------------- */
+/* ---------------- 原生模态弹窗 ---------------- */
+function initNativeDialog(dlg) {
+  if (!dlg || dlg.__inited) return;
+  dlg.__inited = true;
+  dlg.addEventListener('close', () => {
+    if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
+  });
+  // 为不支持 closedby="any" 的旧浏览器提供点遮罩关闭回退（按下与松开都在框外才关闭，避免选字误关）
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+    dlg.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e) && dlg.open) dlg.close(); });
+  }
+}
+
 function openDialog(title, html, level = 'info', wide = false) {
   if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
   const dlg = $('dialog');
   const body = $('dialog-body');
+  initNativeDialog(dlg);
   $('dialog-title').textContent = title || '提示';
   dlg.classList.toggle('wide', !!wide);
   dlg.dataset.level = level;
   body.innerHTML = html;
-  // 弹窗换内容后把滚动位置归零：上一个弹窗滚到底再打开新弹窗时，
-  // 浏览器会沿用旧的 scrollTop，新弹窗顶部信息就被卷上去「断头」、停在底部
   body.scrollTop = 0;
   body.scrollLeft = 0;
-  dlg.scrollTop = 0;
-  $('overlay').classList.remove('hidden');
-  dlg.classList.remove('hidden');
-  body.scrollTop = 0;
-  requestAnimationFrame(() => { body.scrollTop = 0; body.scrollLeft = 0; dlg.scrollTop = 0; });
+  if (!dlg.open) {
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+  }
+  requestAnimationFrame(() => {
+    body.scrollTop = 0;
+    body.scrollLeft = 0;
+    const focusEl = body.querySelector('[autofocus], input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)');
+    if (focusEl) focusEl.focus();
+    else if ($('dialog-close')) $('dialog-close').focus();
+  });
 }
 
 function closeDialog() {
-  $('overlay').classList.add('hidden');
-  $('dialog').classList.add('hidden');
-  if (_dlgCancel) { const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {} }
+  const dlg = $('dialog');
+  if (dlg && dlg.open) {
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  } else if (_dlgCancel) {
+    const f = _dlgCancel; _dlgCancel = null; try { f(); } catch (e) {}
+  }
 }
 
-/* 通用确认弹窗：返回 true / null */
+/* 通用确认弹窗：破坏性操作默认把初始焦点放在安全动作「取消」上 */
 function askDialog(title, text, okLabel = '确定', level = 'warning') {
   return new Promise((resolve) => {
     openDialog(title, `<div style="white-space:pre-wrap">${esc(text)}</div>
-      <div class="dlg-actions"><button id="ask-cancel">取消</button><button id="ask-ok" class="primary">${esc(okLabel)}</button></div>`, level);
+      <div class="dlg-actions"><button type="button" id="ask-cancel" autofocus>取消</button><button type="button" id="ask-ok" class="${level === 'warning' ? 'danger' : 'primary'}">${esc(okLabel)}</button></div>`, level);
     $('ask-cancel').onclick = () => { _dlgCancel = null; closeDialog(); resolve(null); };
     $('ask-ok').onclick = () => { _dlgCancel = null; closeDialog(); resolve(true); };
     _dlgCancel = () => resolve(null);
@@ -1223,14 +1331,21 @@ function renderHistoryDialog() {
       <span class="his-filter"><span class="hint">按项目看：</span><select id="his-filter" data-tip="只统计某个项目的生成记录。旧记录按项目名称对上档案；新记录套用档案生成时会记下档案编号">${opts}</select></span>
       <button id="btn-clear-history" class="small" data-tip="清空全部历史记录（会影响组合去重）" ${data.total_all ? '' : 'disabled'}>清空历史</button>
     </div>
-    <div class="his-tabs">
-      <button class="his-tab ${HIS_TAB === 'summary' ? 'active' : ''}" data-tab="summary">📊 汇总</button>
-      <button class="his-tab ${HIS_TAB === 'detail' ? 'active' : ''}" data-tab="detail">📋 单条记录</button>
+    <div class="his-tabs" role="tablist" aria-label="历史视图切换">
+      <button type="button" role="tab" aria-selected="${HIS_TAB === 'summary'}" class="his-tab ${HIS_TAB === 'summary' ? 'active' : ''}" data-tab="summary">汇总</button>
+      <button type="button" role="tab" aria-selected="${HIS_TAB === 'detail'}" class="his-tab ${HIS_TAB === 'detail' ? 'active' : ''}" data-tab="detail">单条记录</button>
     </div>
     <div class="his-body">${body}</div>`;
   openDialog('历史记录', html, 'info', true);
-  document.querySelectorAll('.his-tab').forEach((b) => {
+  const hisTabs = [...document.querySelectorAll('.his-tab')];
+  hisTabs.forEach((b, idx) => {
     b.onclick = () => { HIS_TAB = b.dataset.tab; renderHistoryDialog(); };
+    b.onkeydown = (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const next = hisTabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + hisTabs.length) % hisTabs.length];
+      if (next) { HIS_TAB = next.dataset.tab; renderHistoryDialog(); const el = document.querySelector(`.his-tab[data-tab="${HIS_TAB}"]`); if (el) el.focus(); }
+    };
   });
   const fsel = $('his-filter');
   if (fsel) fsel.onchange = () => openHistory(fsel.value);
@@ -1415,7 +1530,7 @@ function showUpdateAvailable(r) {
   const toolsOv = $('tools-overlay');
   if (toolsOv && !toolsOv.classList.contains('hidden')) return; // 正在下载组件，先不打扰
   const dlg = $('dialog');
-  if (dlg && !dlg.classList.contains('hidden')) return;        // 用户正看着别的弹窗，不盖掉
+  if (dlg && dlg.open) return;        // 用户正看着别的弹窗，不盖掉
   if (UPD_RUNNING) return;
   const canUpd = r.can_self_update !== false && !!r.asset;
   const notes = r.notes ? `<pre class="upd-pop-notes">${esc(r.notes)}</pre>` : '';
@@ -1690,17 +1805,23 @@ function renderArchiveBar() {
   const info = $('arch-info');
   if (!a) {
     info.innerHTML = list.length
-      ? '<span class="arch-line">选一个档案后点「套用」，就能带回它的素材目录、项目名、输出目录和各项设置。</span>'
-      : '<span class="arch-line">还没有档案。点「新建」把当前素材目录和设置存成一个项目档案，之后一键套用。</span>';
+      ? '<span class="arch-line">选档案后点「套用」带回素材目录与设置</span>'
+      : '<span class="arch-line">点「新建」将当前目录和设置存为档案</span>';
   } else {
-    const parts = [];
-    if (a.name_template) parts.push('名称模板：' + a.name_template);
-    if (a.aliases && a.aliases.length) parts.push('别名：' + a.aliases.join('、'));
-    parts.push(`素材目录：${(a.input_dirs || []).length} 个`);
-    if (a.auto_dir && a.auto_output) parts.push('自动输出目录：' + a.auto_output);
-    else if (a.auto_dir) parts.push('自动建目录：已开，但还缺输出根目录 / 项目文件夹');
-    else parts.push('自动建目录：关（套用用档案里存的固定输出目录）');
-    info.innerHTML = parts.map((t) => `<span class="arch-line">${esc(t)}</span>`).join('');
+    const rows = [];
+    if (a.name_template) rows.push(`<div class="arch-kv"><span class="ak">模板</span><span class="av" title="${esc(a.name_template)}">${esc(a.name_template)}</span></div>`);
+    const metaBits = [];
+    if (a.aliases && a.aliases.length) metaBits.push('别名 ' + a.aliases.join('、'));
+    metaBits.push(`${(a.input_dirs || []).length} 个目录`);
+    rows.push(`<div class="arch-kv"><span class="ak">信息</span><span class="av" title="${esc(metaBits.join(' · '))}">${esc(metaBits.join(' · '))}</span></div>`);
+    if (a.auto_dir && a.auto_output) {
+      rows.push(`<div class="arch-kv"><span class="ak">输出</span><span class="av arch-path" title="${esc(a.auto_output)}">${esc(shortTailPath(a.auto_output, 3))}</span></div>`);
+    } else if (a.auto_dir) {
+      rows.push('<div class="arch-kv"><span class="ak">输出</span><span class="av arch-warn">自动建目录已开，缺根目录</span></div>');
+    } else {
+      rows.push('<div class="arch-kv"><span class="ak">输出</span><span class="av">固定输出目录</span></div>');
+    }
+    info.innerHTML = rows.join('');
   }
   const ad = $('auto-dir-info');
   if (ad) {
@@ -1771,41 +1892,52 @@ function openArchiveEditor(pid) {
   const DEFAULT_TPL = '{周期}\\{日期}\\{类型}';
   const html = `
     <div class="arch-form">
-      <div class="field"><label>档案名（必填）</label>
-        <input id="af-name" value="${esc(v('name', ''))}" placeholder="例：项目A / 项目B" spellcheck="false"></div>
-      <div class="field"><label>别名（同一个项目在素材原名里出现过的其他叫法，用逗号隔开）</label>
+      <div class="field"><label for="af-name">档案名<span aria-hidden="true"> *</span></label>
+        <input id="af-name" value="${esc(v('name', ''))}" placeholder="例：项目A / 项目B" spellcheck="false" required aria-describedby="af-name-err">
+        <div id="af-name-err" class="field-err hidden" role="alert"></div></div>
+      <div class="field"><label for="af-aliases">别名（同一个项目在素材原名里出现过的其他叫法，用逗号隔开）</label>
         <input id="af-aliases" value="${esc((v('aliases', []) || []).join('，'))}" placeholder="例：简称一，简称二（同一项目的其他叫法）" spellcheck="false"></div>
-      <div class="field"><label>项目名称模板（写进成片文件名的那段；{日期} 以后自动变成当天日期）</label>
+      <div class="field"><label for="af-tpl">项目名称模板（写进成片文件名的那段；{日期} 以后自动变成当天日期）</label>
         <input id="af-tpl" value="${esc(v('name_template', ''))}" placeholder="留空＝按当前「项目名称」自动生成，今天的日期写成 {日期}" spellcheck="false"></div>
       <div class="grid-2">
-        <div class="field"><label>档案类型（填进自动目录的 {类型}）</label>
+        <div class="field"><label for="af-kind">档案类型（填进自动目录的 {类型}）</label>
           <select id="af-kind"><option value="裂变" ${v('kind', '裂变') === '裂变' ? 'selected' : ''}>裂变</option><option value="种草" ${v('kind', '') === '种草' ? 'selected' : ''}>种草</option></select></div>
-        <div class="field"><label>周期占位符 {周期} 算到周几</label>
+        <div class="field"><label for="af-period">周期占位符 {周期} 算到周几</label>
           <select id="af-period">
             <option value="sat" ${v('period_end', 'sat') !== 'fri' ? 'selected' : ''}>本周一 ~ 本周六（默认）</option>
             <option value="fri" ${v('period_end', 'sat') === 'fri' ? 'selected' : ''}>本周一 ~ 本周五</option>
           </select></div>
       </div>
-      <div class="checks"><label class="check" data-tip="勾上：套用 / 保存档案时按下面规则自动算出输出目录。不勾：套用档案时用档案里存的固定输出目录（就是保存时界面上的输出目录）。"><input type="checkbox" id="af-auto" ${v('auto_dir', false) ? 'checked' : ''}> 自动建目录</label></div>
-      <div class="field"><label>输出根目录（自动建目录的起点）</label>
-        <div class="row-inline"><input id="af-root" value="${esc(v('output_root', ''))}" placeholder="例：D://成片//素材库" spellcheck="false"><button id="af-pick-root" class="small">选择</button></div></div>
-      <div class="field"><label>项目文件夹（可写多级；项目就放在根目录下时留空）</label>
+      <div class="checks"><label class="check" data-tip="勾上：套用 / 保存档案时按下面规则自动算出输出目录。不勾：套用档案时用档案里存的固定输出目录（就是保存时界面上的输出目录）。"><input type="checkbox" id="af-auto" ${v('auto_dir', false) ? 'checked' : ''}><span>自动建目录</span></label></div>
+      <div class="field"><label for="af-root">输出根目录（自动建目录的起点）</label>
+        <div class="row-inline"><input id="af-root" value="${esc(v('output_root', ''))}" placeholder="例：D:\\成片\\素材库" spellcheck="false"><button type="button" id="af-pick-root" class="small">选择</button></div></div>
+      <div class="field"><label for="af-folder">项目文件夹（可写多级；项目就放在根目录下时留空）</label>
         <input id="af-folder" value="${esc(v('output_folder', ''))}" placeholder="例：项目文件夹　或　活动名\\项目文件夹" spellcheck="false"></div>
-      <div class="field"><label>目录模板（占位：{周期}=本周一~本周五或本周六，已有本周文件夹会自动沿用；{日期}=今天；{类型}=上面的档案类型）</label>
+      <div class="field"><label for="af-dirtpl">目录模板（占位：{周期}=本周一~本周五或本周六，已有本周文件夹会自动沿用；{日期}=今天；{类型}=上面的档案类型）</label>
         <input id="af-dirtpl" value="${esc(v('dir_template', DEFAULT_TPL))}" spellcheck="false"></div>
       <div class="hint">自动目录拼法：输出根目录 \\ 项目文件夹 \\ 按模板展开，例：输出根目录\\项目文件夹\\本周周期文件夹\\当天日期\\裂变。{周期} 默认本周一~本周六（上面可选本周五）；如果该目录下已经有本周的周期文件夹（无论用的周五还是周六写法），会自动沿用已有文件夹的名字，不另起新目录。</div>
       <div class="checks">
-        <label class="check"><input type="checkbox" id="af-save-dirs" ${a ? '' : 'checked'}> 把当前界面的 ${DIRS.length} 个素材目录记进档案</label>
-        <label class="check"><input type="checkbox" id="af-save-cfg" ${a ? '' : 'checked'}> 把当前界面设置（条数 / 拼接方式 / 命名 / 分辨率等）记进档案</label>
+        <label class="check"><input type="checkbox" id="af-save-dirs" ${a ? '' : 'checked'}><span>把当前界面的 ${DIRS.length} 个素材目录记进档案</span></label>
+        <label class="check"><input type="checkbox" id="af-save-cfg" ${a ? '' : 'checked'}><span>把当前界面设置（条数 / 拼接方式 / 命名 / 分辨率等）记进档案</span></label>
       </div>
       <div class="hint">${a ? '不勾上面的选项就只改档案的登记信息，不影响已经记下的素材目录和设置。' : '别名用来认素材：素材原名里的作者标签命中档案名或别名，就认为这条素材属于这个项目。'}</div>
     </div>
     <div class="dlg-actions">
-      <button id="af-cancel">取消</button>
-      <button id="af-save">${a ? '保存' : '保存档案'}</button>
-      <button id="af-save-apply" class="primary">保存并套用</button>
+      <button type="button" id="af-cancel">取消</button>
+      <button type="button" id="af-save">${a ? '保存' : '保存档案'}</button>
+      <button type="button" id="af-save-apply" class="primary">保存并套用</button>
     </div>`;
   openDialog(a ? ('编辑档案：' + (a.name || '')) : '新建项目档案', html, 'info', true);
+  const nameIn = $('af-name');
+  const nameErr = $('af-name-err');
+  if (nameIn) {
+    nameIn.addEventListener('input', () => {
+      if (nameIn.value.trim()) {
+        nameIn.removeAttribute('aria-invalid');
+        if (nameErr) { nameErr.textContent = ''; nameErr.classList.add('hidden'); }
+      }
+    });
+  }
   $('af-pick-root').onclick = async () => {
     const p = await W().pick_output();
     if (p) $('af-root').value = p;
@@ -1823,7 +1955,11 @@ function openArchiveEditor(pid) {
       output_folder: $('af-folder').value.trim(),
       dir_template: $('af-dirtpl').value.trim(),
     };
-    if (!payload.name) { toast('档案名不能为空', 'warn'); return; }
+    if (!payload.name) {
+      if (nameIn) { nameIn.setAttribute('aria-invalid', 'true'); nameIn.focus(); }
+      if (nameErr) { nameErr.textContent = '请输入档案名称后再保存'; nameErr.classList.remove('hidden'); }
+      return;
+    }
     if ($('af-save-dirs').checked) payload.input_dirs = DIRS.slice();
     if ($('af-save-cfg').checked) {
       payload.cfg = collectCfg();
@@ -1953,20 +2089,20 @@ function openBatchRename() {
   const defFolder = ($('out-dir') && $('out-dir').value.trim()) || '';
   const today = (APP && APP.app && APP.app.today) || '今天';
   const html = `
-    <div class="field"><label>要改名的文件夹（只处理这个文件夹第一层的视频文件，不进子文件夹）</label>
-      <div class="row-inline"><input id="br-folder" value="${esc(defFolder)}" placeholder="例：D://成片//12.17" spellcheck="false"><button id="br-pick" class="small">选择</button></div></div>
-    <div class="field"><label>改法</label>
-      <div class="radios radios-col">
-        <label class="check"><input type="radio" name="br-mode" value="date" checked> 把文件名里的日期改成今天（${esc(today)}；认得 12.17 / 12-17 / 12月17日 / 20261217 这些写法，保持原来的写法）</label>
+    <div class="field"><label for="br-folder">要改名的文件夹（只处理这个文件夹第一层的视频文件，不进子文件夹）</label>
+      <div class="row-inline"><input id="br-folder" value="${esc(defFolder)}" placeholder="例：D://成片//12.17" spellcheck="false"><button type="button" id="br-pick" class="small">选择</button></div></div>
+    <div class="field"><span class="field-lbl" id="br-mode-lbl">改法</span>
+      <div class="radios radios-col" role="radiogroup" aria-labelledby="br-mode-lbl">
+        <label class="check"><input type="radio" name="br-mode" value="date" checked><span>把文件名里的日期改成今天（${esc(today)}；认得 12.17 / 12-17 / 12月17日 / 20261217 这些写法，保持原来的写法）</span></label>
         <label class="check br-text-opt"><input type="radio" name="br-mode" value="text"><span class="br-lbl">替换文字：</span>
-          <span class="br-fields"><input id="br-find" class="br-in" placeholder="原名里的文字" spellcheck="false"><span class="br-arrow">→</span><input id="br-replace" class="br-in" placeholder="换成什么" spellcheck="false"></span></label>
+          <span class="br-fields"><input id="br-find" class="br-in" aria-label="原名里的文字" placeholder="原名里的文字" spellcheck="false"><span class="br-arrow" aria-hidden="true">→</span><input id="br-replace" class="br-in" aria-label="替换后的文字" placeholder="换成什么" spellcheck="false"></span></label>
       </div></div>
     <div class="hint">新名字和文件夹里已有文件重名的，会自动跳过并标出原因，不会覆盖任何文件。先点「预览会怎么改」核对清单，再执行。</div>
-    <div id="br-result" class="br-result"></div>
+    <div id="br-result" class="br-result" aria-live="polite"></div>
     <div class="dlg-actions">
-      <button id="br-preview">预览会怎么改</button>
-      <button id="br-apply" class="primary" disabled>执行改名</button>
-      <button id="br-close">关闭</button>
+      <button type="button" id="br-preview">预览会怎么改</button>
+      <button type="button" id="br-apply" class="primary" disabled>执行改名</button>
+      <button type="button" id="br-close">关闭</button>
     </div>`;
   openDialog('批量改名', html, 'info', true);
   const disarm = () => {
@@ -2123,12 +2259,14 @@ function bind() {
   $('btn-stop').onclick = stopGen;
 
   $('btn-mat-detail').onclick = openMatDetail;
-  $('btn-log-toggle').onclick = () => {
-    const box = $('log-box');
-    box.classList.toggle('collapsed');
-    LOG_OPEN = !box.classList.contains('collapsed');
-    $('btn-log-toggle').textContent = LOG_OPEN ? '收起日志' : '展开日志';
-  };
+  $('btn-log-toggle').onclick = () => setLogOpen(!LOG_OPEN);
+  const logHead = $('log-head');
+  if (logHead) {
+    logHead.onclick = (e) => {
+      if (e.target && e.target.closest && e.target.closest('button')) return;
+      setLogOpen(!LOG_OPEN);
+    };
+  }
 
   $('btn-formula-help').onclick = toggleFormulaHelp;
   $('btn-cf-add').onclick = () => {
@@ -2176,8 +2314,8 @@ function bind() {
 
   initDropZone();
 
+  initNativeDialog($('dialog'));
   $('dialog-close').onclick = closeDialog;
-  $('overlay').onclick = closeDialog;
 
   document.querySelectorAll('input[name="mode"]').forEach((r) => {
     r.onchange = () => { syncModePanels(); onCfgChanged(); };

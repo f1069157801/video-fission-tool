@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>AI 文案中心</title>
 <script>
 /* 尽量早套皮肤，避免打开瞬间闪一下 */
@@ -20,31 +21,36 @@
 <div class="shell">
   <aside class="side">
     <div class="side-head">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <rect x="2.25" y="2" width="11.5" height="12" rx="2" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M5 5.5h6M5 8.25h6M5 11h3.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+      </span>
       <div class="side-title">AI 文案中心</div>
-      <button class="icon-btn" id="btn-theme" data-tip="切换亮色 / 暗色皮肤（和主界面共用）"><span id="theme-icon">☀</span></button>
+      <button type="button" class="icon-btn" id="btn-theme" aria-label="切换明暗皮肤" data-tip="切换亮色 / 暗色皮肤（和主界面共用）"><span id="theme-icon" aria-hidden="true"></span></button>
     </div>
-    <div class="side-stats" id="side-stats">加载中…</div>
+    <div class="side-stats" id="side-stats" aria-live="polite">加载中…</div>
     <div class="side-tools">
-      <button class="ghost mini" id="btn-refresh-stats" data-tip="重新统计文案数量、已拆解数量和被引用次数">刷新统计</button>
-      <button class="ghost mini" id="btn-close-cw" data-tip="关闭文案中心窗口（主界面不受影响）">关闭窗口</button>
+      <button type="button" class="ghost mini" id="btn-refresh-stats" data-tip="重新统计文案数量、已拆解数量和被引用次数">刷新统计</button>
+      <button type="button" class="ghost mini" id="btn-close-cw" data-tip="关闭文案中心窗口（主界面不受影响）">关闭窗口</button>
     </div>
-    <nav class="nav" id="nav"></nav>
+    <nav class="nav" id="nav" aria-label="文案中心功能导航"></nav>
     <div class="side-foot"><span class="ver" id="side-ver"></span></div>
   </aside>
-  <main class="main" id="content"></main>
+  <main class="main" id="content" tabindex="-1"></main>
 </div>
 
-<div id="overlay" class="overlay hidden"></div>
-<div id="dialog" class="dialog hidden">
+<dialog id="dialog" class="dialog" closedby="any" aria-labelledby="dialog-title">
   <div class="dialog-head">
-    <span id="dialog-title">提示</span>
-    <button class="ghost small" id="dialog-close">关闭</button>
+    <h2 id="dialog-title">提示</h2>
+    <button type="button" class="icon-btn" id="dialog-close" aria-label="关闭弹窗"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
   <div class="dialog-body" id="dialog-body"></div>
-</div>
+</dialog>
 
 <div id="tip" class="tip hidden"></div>
-<div id="toast-box" class="toast-box"></div>
+<div id="toast-box" class="toast-box" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script src="app.js"></script>
 </body>
