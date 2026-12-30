@@ -65,6 +65,7 @@ echo.
 --include-package-data=webview ^
 --include-module=webview.platforms.winforms ^
 --include-module=webview.platforms.edgechromium ^
+--include-module=webview.platforms.win32 ^
 --include-package=pythonnet ^
 --include-package-data=pythonnet ^
 --include-package=clr_loader ^

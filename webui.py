@@ -207,6 +207,7 @@ class Api:
 
     def frontend_ready(self):
         _ready.set()
+        logger.log_info("[启动] frontend_ready 已收到")
         return True
 
     def get_theme(self):

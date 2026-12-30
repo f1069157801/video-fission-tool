@@ -252,7 +252,17 @@ const handlers = {
 };
 
 /* ---------------- 初始化 ---------------- */
-window.addEventListener('pywebviewready', init);
+let _initStarted = false;
+function _bootInit() {
+  if (_initStarted) return;
+  _initStarted = true;
+  init();
+}
+if (window.pywebview && window.pywebview.api) {
+  _bootInit();
+} else {
+  window.addEventListener('pywebviewready', _bootInit);
+}
 
 async function init() {
   try {
