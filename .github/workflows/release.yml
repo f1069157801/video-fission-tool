@@ -1,0 +1,82 @@
+name: Build and Release Windows Standalone
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v14.3.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies and Nuitka
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install nuitka ordered-set zstandard
+
+      - name: Compile with Nuitka standalone
+        run: |
+          python -m nuitka --standalone --windows-console-mode=disable `
+            --msvc=latest `
+            --assume-yes-for-downloads `
+            --windows-icon-from-ico=icon.ico `
+            --include-data-dir=web=web `
+            --include-data-dir=web_cw=web_cw `
+            --include-data-dir=docs=docs `
+            --include-data-files=LICENSE=LICENSE `
+            --disable-plugin=pywebview `
+            --include-package-data=webview `
+            --include-module=webview.platforms.winforms `
+            --include-module=webview.platforms.edgechromium `
+            --include-module=webview.platforms.win32 `
+            --include-package=pythonnet `
+            --include-package-data=pythonnet `
+            --include-package=clr_loader `
+            --include-module=clr `
+            --output-dir=build_out `
+            --output-filename=旭阳的裂变工具.exe `
+            V13.py
+
+      - name: Pack release zip and latest.json
+        run: |
+          python pack_release.py build_out release
+
+      - name: Extract release notes from changelog.py
+        id: notes
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          python -c "import changelog; v, d, items = changelog.CHANGELOG[0]; print(f'## {v} ({d})\n\n' + '\n'.join('- ' + x for x in items))" | Out-File -FilePath release_notes.md -Encoding utf8
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.notes.outputs.tag }}"
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag release\xuyang-fission-tool-win64.zip release\latest.json --clobber
+            gh release edit $tag --notes-file release_notes.md
+          } else {
+            gh release create $tag release\xuyang-fission-tool-win64.zip release\latest.json `
+              --title "$tag" `
+              --notes-file release_notes.md
+          }

@@ -3,44 +3,44 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 rem ============================================================
-rem  ´ò°ü½Å±¾£¨Nuitka standalone Ä¿Â¼Ê½£¬²»´ò°ü ffmpeg/ffprobe£©
-rem  ²úÎï£ºbuild_out\<³ÌĞòÄ¿Â¼>\ ºÍ release\xuyang-fission-tool-win64.zip
+rem  æ‰“åŒ…è„šæœ¬ï¼ˆNuitka standalone ç›®å½•å¼ï¼Œä¸æ‰“åŒ… ffmpeg/ffprobeï¼‰
+rem  äº§ç‰©ï¼šbuild_out\<ç¨‹åºç›®å½•>\ å’Œ release\xuyang-fission-tool-win64.zip
 rem ============================================================
 
-rem ±¾»ú Python£¨ÕÒ²»µ½ÔòÓÃ PATH ÀïµÄ python£©
+rem æœ¬æœº Pythonï¼ˆæ‰¾ä¸åˆ°åˆ™ç”¨ PATH é‡Œçš„ pythonï¼‰
 set "PY=python"
 if exist "C:\Python314\python.exe" set "PY=C:\Python314\python.exe"
 
-rem Visual Studio BuildTools µÄ vcvars64.bat£¨°´±¾»ú°²×°Î»ÖÃµ÷Õû£©
+rem Visual Studio BuildTools çš„ vcvars64.batï¼ˆæŒ‰æœ¬æœºå®‰è£…ä½ç½®è°ƒæ•´ï¼‰
 set "VCVARS="
 if exist "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS if exist "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS if exist "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 
-rem Windows SDK °æ±¾£¨°´±¾»úÒÑ°²×°µÄ°æ±¾µ÷Õû£¬Ä¬ÈÏ 10.0.26100.0£©
+rem Windows SDK ç‰ˆæœ¬ï¼ˆæŒ‰æœ¬æœºå·²å®‰è£…çš„ç‰ˆæœ¬è°ƒæ•´ï¼Œé»˜è®¤ 10.0.26100.0ï¼‰
 set "KITS=C:\Program Files (x86)\Windows Kits\10"
 set "SDKVER=10.0.26100.0"
 
-title ´ò°ü ĞñÑôµÄÁÑ±ä¹¤¾ß
+title æ‰“åŒ… æ—­é˜³çš„è£‚å˜å·¥å…·
 echo ============================================================
-echo   ´ò°ü ĞñÑôµÄÁÑ±ä¹¤¾ß£¨Ä¿Â¼Ê½ standalone£©
+echo   æ‰“åŒ… æ—­é˜³çš„è£‚å˜å·¥å…·ï¼ˆç›®å½•å¼ standaloneï¼‰
 echo ============================================================
 echo.
 
-echo [1/5] ³õÊ¼»¯ Visual Studio ±àÒë»·¾³
+echo [1/5] åˆå§‹åŒ– Visual Studio ç¼–è¯‘ç¯å¢ƒ
 if defined VCVARS (
     call "!VCVARS!" >nul 2>&1
-    echo       vcvars64.bat ÒÑÖ´ĞĞ
+    echo       vcvars64.bat å·²æ‰§è¡Œ
 ) else (
-    echo       ¾¯¸æ£ºÕÒ²»µ½ vcvars64.bat£¬ÇëÊÖ¶¯ĞŞ¸Ä±¾½Å±¾ÀïµÄ VCVARS Â·¾¶
+    echo       è­¦å‘Šï¼šæ‰¾ä¸åˆ° vcvars64.batï¼Œè¯·æ‰‹åŠ¨ä¿®æ”¹æœ¬è„šæœ¬é‡Œçš„ VCVARS è·¯å¾„
 )
 
-echo [2/5] ¹Ì¶¨ Windows SDK °æ±¾
+echo [2/5] å›ºå®š Windows SDK ç‰ˆæœ¬
 set WindowsSDKVersion=%SDKVER%\
 set WindowsSDKLibVersion=%SDKVER%\
 echo       WindowsSDKVersion = [!WindowsSDKVersion!]
 
-echo [3/5] ²¹Æë INCLUDE / LIB ÀïµÄ SDK Í·ÎÄ¼şÓë¿âÂ·¾¶
+echo [3/5] è¡¥é½ INCLUDE / LIB é‡Œçš„ SDK å¤´æ–‡ä»¶ä¸åº“è·¯å¾„
 if defined INCLUDE (
     set "INCLUDE=!INCLUDE!;%KITS%\Include\%SDKVER%\ucrt;%KITS%\Include\%SDKVER%\shared;%KITS%\Include\%SDKVER%\um;%KITS%\Include\%SDKVER%\winrt"
 ) else (
@@ -53,13 +53,14 @@ if defined LIB (
 )
 set "PATH=!PATH!;%KITS%\bin\%SDKVER%\x64"
 
-echo [4/5] ¿ªÊ¼±àÒë£¨¼¸·ÖÖÓ£¬ÇëÎğ¹Ø±Õ´°¿Ú£©
+echo [4/5] å¼€å§‹ç¼–è¯‘ï¼ˆå‡ åˆ†é’Ÿï¼Œè¯·å‹¿å…³é—­çª—å£ï¼‰
 echo.
 "%PY%" -m nuitka --standalone --windows-console-mode=disable ^
---enable-plugin=tk-inter ^
 --windows-icon-from-ico=icon.ico ^
 --include-data-dir=web=web ^
 --include-data-dir=web_cw=web_cw ^
+--include-data-dir=docs=docs ^
+--include-data-files=LICENSE=LICENSE ^
 --disable-plugin=pywebview ^
 --include-package-data=webview ^
 --include-module=webview.platforms.winforms ^
@@ -71,31 +72,31 @@ echo.
 --include-module=clr ^
 --jobs=16 ^
 --output-dir=build_out ^
---output-filename=ĞñÑôµÄÁÑ±ä¹¤¾ß.exe V13.py
+--output-filename=æ—­é˜³çš„è£‚å˜å·¥å…·.exe V13.py
 
 if errorlevel 1 (
     echo.
     echo ============================================================
-    echo   ´ò°üÊ§°Ü ¡ª¡ª Çë°ÑÉÏÃæµÄ±¨´íÄÚÈİ½ØÍ¼»ò¸´ÖÆ³öÀ´
+    echo   æ‰“åŒ…å¤±è´¥ â€”â€” è¯·æŠŠä¸Šé¢çš„æŠ¥é”™å†…å®¹æˆªå›¾æˆ–å¤åˆ¶å‡ºæ¥
     echo ============================================================
     pause
     exit /b 1
 )
 
-echo [5/5] ´ò³É·¢²¼ zip
+echo [5/5] æ‰“æˆå‘å¸ƒ zip
 "%PY%" pack_release.py build_out release
 if errorlevel 1 (
-    echo ´ò°ü·¢²¼ zip Ê§°Ü
+    echo æ‰“åŒ…å‘å¸ƒ zip å¤±è´¥
     pause
     exit /b 1
 )
 
 echo.
 echo ============================================================
-echo   ´ò°üÍê³É
-echo   - ³ÌĞòÄ¿Â¼£ºbuild_out\ ÏÂµÄ .dist Ä¿Â¼£¨½âÑ¹¼´ÓÃ£©
-echo   - ·¢²¼°ü  £ºrelease\xuyang-fission-tool-win64.zip
-echo   - ÉÏ´«µ½ GitHub Releases Ê± tag ÓÃ v14.0.0 ÕâÑùµÄ°æ±¾ºÅ
+echo   æ‰“åŒ…å®Œæˆ
+echo   - ç¨‹åºç›®å½•ï¼šbuild_out\ ä¸‹çš„ .dist ç›®å½•ï¼ˆè§£å‹å³ç”¨ï¼‰
+echo   - å‘å¸ƒåŒ…  ï¼šrelease\xuyang-fission-tool-win64.zip
+echo   - ä¸Šä¼ åˆ° GitHub Releases æ—¶ tag ç”¨ v14.0.0 è¿™æ ·çš„ç‰ˆæœ¬å·
 echo ============================================================
 pause
 exit /b 0

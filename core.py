@@ -40,104 +40,34 @@ def _check_output(*args, **kwargs):
     kwargs.setdefault("creationflags", _NO_WINDOW)
     return subprocess.check_output(*args, **kwargs)
 
-import tkinter as tk
-from tkinter import filedialog, messagebox
-import customtkinter as ctk
-
-# CTk 全局主题设置
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("dark-blue")
 
 # =========================================================
-# 基础参数
+# 基础参数与线程安全锁
 # =========================================================
 
 SIM_LIMIT = 0.6
-# =========================================================
-# 多文件夹素材库 —— 运行时状态
-# =========================================================
 
-# 用户选择的素材来源列表（替代原来的 src_var 单路径）
-# 每项可以是文件夹，也可以是单独挑出来的视频文件
+_CONFIG_LOCK = threading.RLock()
+_PROJECTS_LOCK = threading.RLock()
+_HISTORY_LOCK = threading.RLock()
+_GLOB_CACHE_LOCK = threading.Lock()
+_FFMPEG_PROC_LOCK = threading.Lock()
+
+# 用户选择的素材来源列表（每项可以是文件夹或单个视频文件）
 input_dirs: list = []
 
-# 素材库面板防抖 job id
-_mat_refresh_job = None
-
 # glob 扫描结果缓存：{dir_path: {"sig": float, "files": list}}
-# sig = 目录树（根 + 所有子目录）mtime 最大值，可感知子目录内新增文件
 _glob_cache: dict = {}
 # 当前正在执行的 ffmpeg 进程，供停止按钮强制终止
 _current_ffmpeg_proc: "subprocess.Popen | None" = None
 MAX_USE = 3
-MAX_ATTEMPTS = 3000
-
-# =========================================================
-# 字体常量
-# =========================================================
-# =========================================================
-# 字体常量
-# =========================================================
-FONT_FAMILY = "微软雅黑"
-FONT_S  = 12   # 说明文字
-FONT_M  = 13   # 普通内容
-FONT_L  = 15   # 卡片标题
-FONT_XL = 17   # 大标题
-
-# CTkFont 缓存（运行时按需创建，避免模块加载阶段无根窗口报错）
-_ctk_font_cache = {}
-
-def F(size=FONT_M, weight="normal"):
-    """获取缓存的 CTkFont 对象，避免重复创建。仅在根窗口存在后调用。"""
-    key = (size, weight)
-    if key not in _ctk_font_cache:
-        _ctk_font_cache[key] = ctk.CTkFont(family=FONT_FAMILY, size=size, weight=weight)
-    return _ctk_font_cache[key]
-
-# 常用字体快捷引用 — 使用 tkinter 元组格式，CTk 控件原生支持，无需提前创建根窗口
-FONT_BODY   = (FONT_FAMILY, FONT_M)               # 普通正文 13
-FONT_LABEL  = (FONT_FAMILY, FONT_S)               # 小字说明 12
-FONT_TITLE  = (FONT_FAMILY, FONT_L, "bold")        # 卡片标题 15 bold
-FONT_H1     = (FONT_FAMILY, FONT_XL, "bold")       # 大标题 17 bold
-FONT_STAT   = (FONT_FAMILY, 24, "bold")            # 统计大数字 24 bold
-FONT_BTN    = (FONT_FAMILY, FONT_M)               # 按钮文字 13
-FONT_BTN_LG = (FONT_FAMILY, FONT_L, "bold")       # 大按钮 15 bold
-
-BG = "#101114"
-CARD = "#1a1d22"
-TEXT = "#ffffff"
-SUB = "#8b93a1"
-ACCENT = "#2dd4bf"
-INPUT = "#262a32"
-
-# 霓虹点缀色
-NEON_Y = "#facc15"   # 霓虹黄
-NEON_P = "#a78bfa"   # 霓虹紫
-NEON_C = "#22d3ee"   # 霓虹青
-BORDER = "#333942"   # 卡片/输入框描边（提亮以增强对比度）
-
-# 悬停颜色（比底色亮约 20-30%，确保鼠标悬停反馈明显）
-HOVER_ACCENT = "#5eead4"   # 青绿按钮悬停（比 ACCENT 更亮）
-HOVER_CARD   = "#242830"   # 卡片色按钮悬停
-HOVER_INPUT  = "#2f343d"   # 输入框色按钮悬停
-HOVER_STOP   = "#ef4444"   # 停止按钮悬停（红）
-MISSING      = "#f87171"   # 失效路径提示（柔和红，区别于停止按钮的纯红）
-
-# =========================================================
-
-# 间距常量
-# =========================================================
-PAD_S  = 4    # 紧凑间距
-PAD_M  = 6    # 常规间距
-PAD_L  = 12   # 宽松间距
-PAD_XL = 20   # 卡片内边距
 
 # =========================================================
 # 版本信息
 # =========================================================
 
 APP_NAME = "旭阳的裂变工具"
-APP_VERSION = "V14.2.0"
+APP_VERSION = "V14.3.0"
 
 AUTHOR = "旭阳"
 
@@ -148,64 +78,6 @@ OFFICIAL = "旭阳个人开发"
 # 可选的界面回调：由外壳（webui.py）注入。生成每一条的开始 / 成功 / 失败 / 中断时调用，
 # 让界面能把「本次拼接预览」里的对应行标成进行中 / 已完成。未注入时为 None。
 ui_item = None
-
-# =========================================================
-# 启动欢迎窗口（纯 tkinter，最早显示，避免用户等待焦虑）
-# =========================================================
-_splash_root = None
-_splash_label = None
-
-
-def _show_splash(root):
-    """弹出启动窗口，作为主窗口的 Toplevel。"""
-    global _splash_root, _splash_label
-    _splash_root = tk.Toplevel(root)
-    _splash_root.overrideredirect(True)
-    _splash_root.attributes("-topmost", True)
-    _splash_root.configure(bg=BG)
-    sw = _splash_root.winfo_screenwidth()
-    sh = _splash_root.winfo_screenheight()
-    w, h = 360, 200
-    x = (sw - w) // 2
-    y = (sh - h) // 2
-    _splash_root.geometry(f"{w}x{h}+{x}+{y}")
-
-    tk.Label(
-        _splash_root, text=APP_NAME,
-        font=(FONT_FAMILY, 20, "bold"), fg=ACCENT, bg=BG
-    ).pack(pady=(40, 5))
-    tk.Label(
-        _splash_root, text=APP_VERSION,
-        font=(FONT_FAMILY, 13), fg=SUB, bg=BG
-    ).pack()
-    _splash_label = tk.Label(
-        _splash_root, text="正在加载模块…",
-        font=(FONT_FAMILY, 12), fg=TEXT, bg=BG
-    )
-    _splash_label.pack(pady=(12, 10))
-    _splash_root.update()
-
-
-def _update_splash(msg):
-    """更新启动窗口进度文字。"""
-    global _splash_label, _splash_root
-    if _splash_label and _splash_root:
-        try:
-            _splash_label.configure(text=msg)
-            _splash_root.update()
-        except Exception:
-            pass
-
-
-def _destroy_splash():
-    """销毁启动窗口。"""
-    global _splash_root
-    if _splash_root:
-        try:
-            _splash_root.destroy()
-        except Exception:
-            pass
-        _splash_root = None
 
 
 # =========================================================
@@ -343,26 +215,36 @@ def _load_config():
         return {}
 
 
-def _save_config(data, quiet=False):
-    """直接写入 DATA_DIR 下的 config.json，确保路径与主程序一致。
-
-    先写临时文件再 os.replace 原子替换，避免写到一半崩掉留下半个文件，
-    那样下次启动 json 解析失败，配置会整份丢失。
-
-    quiet=True 时不弹错误框，由调用方自己决定怎么提示
-    （关闭流程里不能让保存失败把用户卡在"关不掉"）。
-    """
+def _atomic_write_json(path, data, indent=2):
+    """线程/多进程安全的原子 JSON 写入：使用 pid+tid 唯一临时文件，fsync 后 os.replace。"""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        tmp = config_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, indent=indent)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, config_file)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+
+
+def _save_config(data, quiet=False):
+    """直接写入 DATA_DIR 下的 config.json，加锁 + 唯一临时文件原子替换。"""
+    try:
+        with _CONFIG_LOCK:
+            _atomic_write_json(config_file, data, indent=2)
     except Exception as e:
         log_error(f"[config] 保存失败: {e}")
         if not quiet:
-            messagebox.showerror("配置保存失败", f"无法保存配置文件:\n{e}\n\n请检查磁盘空间和权限后重试。")
+            try:
+                ui_error("配置保存失败", f"无法保存配置文件:\n{e}\n\n请检查磁盘空间和权限后重试。")
+            except Exception:
+                pass
         raise
 
 # =========================================================
@@ -373,33 +255,36 @@ DEFAULT_DIR_TEMPLATE = "{周期}\\{日期}\\{类型}"
 
 
 def _load_projects():
-    """读取 data/projects.json；损坏时备份并从空开始"""
+    """读取 data/projects.json；损坏时先备份 .corrupt_* 再从空开始"""
     empty = {"projects": {}, "last_active": ""}
-    if not os.path.exists(PROJECTS_FILE):
-        return empty
-    try:
-        with open(PROJECTS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
+    with _PROJECTS_LOCK:
+        if not os.path.exists(PROJECTS_FILE):
             return empty
-        if not isinstance(data.get("projects"), dict):
-            data["projects"] = {}
-        data.setdefault("last_active", "")
-        return data
-    except Exception as e:
-        log_error(f"[档案] projects.json 读取失败：{e}")
-        return empty
+        try:
+            with open(PROJECTS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("projects.json 顶层不是 JSON 对象")
+            if not isinstance(data.get("projects"), dict):
+                data["projects"] = {}
+            data.setdefault("last_active", "")
+            return data
+        except Exception as e:
+            log_error(f"[档案] projects.json 读取失败：{e}")
+            try:
+                import shutil
+                bad = PROJECTS_FILE + ".corrupt_" + time.strftime("%Y%m%d_%H%M%S")
+                shutil.copy2(PROJECTS_FILE, bad)
+                log_error(f"[档案] 损坏的 projects.json 已备份到 {bad}")
+            except Exception:
+                pass
+            return empty
 
 
 def _save_projects(data):
     try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        tmp = PROJECTS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, PROJECTS_FILE)
+        with _PROJECTS_LOCK:
+            _atomic_write_json(PROJECTS_FILE, data, indent=2)
     except Exception as e:
         log_error(f"[档案] projects.json 保存失败：{e}")
         raise
@@ -1586,8 +1471,9 @@ def _load_probe_cache():
 
 def _save_probe_cache():
     try:
-        with open(_PROBE_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(_PROBE_CACHE, f, ensure_ascii=False)
+        with _PROBE_CACHE_LOCK:
+            snapshot = dict(_PROBE_CACHE)
+        _atomic_write_json(_PROBE_CACHE_FILE, snapshot, indent=None)
     except Exception:
         pass
 
@@ -1606,20 +1492,21 @@ def _probe_cache_key(path):
 
 # =========================================================
 # 单次 ffprobe 获取所有信息（时长 + 视频流 + 音频流）
-# 原来每个素材要调 2~3 次，现在合并为 1 次
+# 使用 -of json 按 codec_type 精确区分视频流与音频流，避免正则误抓封面流/音频流
 # =========================================================
 
 def probe_file(path):
     """
     一次 ffprobe 同时拿到：
-      dur, width, height, fps, codec, sample_rate, channels, pix_fmt, has_audio
+      dur, width, height, fps, codec, audio_codec, sample_rate, channels, pix_fmt, has_audio
     结果写入内存 + 磁盘缓存，重复调用直接命中缓存，0 进程开销。
     """
     key = _probe_cache_key(path)
 
     with _PROBE_CACHE_LOCK:
-        if key in _PROBE_CACHE:
-            return _PROBE_CACHE[key]
+        cached = _PROBE_CACHE.get(key)
+        if isinstance(cached, dict) and "dur" in cached and "width" in cached:
+            return cached
 
     try:
         out = _check_output([
@@ -1628,42 +1515,60 @@ def probe_file(path):
             "-show_entries",
             "format=duration"
             ":stream=codec_type,codec_name,width,height,"
-            "r_frame_rate,sample_rate,channels,pix_fmt",
-            "-of", "default=noprint_wrappers=1",
+            "r_frame_rate,avg_frame_rate,sample_rate,channels,pix_fmt",
+            "-of", "json",
             path
-        ], timeout=15).decode(errors="ignore")
+        ], timeout=15).decode("utf-8", errors="ignore")
+        payload = json.loads(out)
     except Exception:
         return None
 
-    def _get(pattern, text, default=None):
-        m = re.search(pattern, text)
-        return m.group(1) if m else default
+    streams = payload.get("streams") or []
+    fmt = payload.get("format") or {}
 
-    dur_str = _get(r"duration=([0-9.]+)", out)
-    dur = float(dur_str) if dur_str else 0.0
-
-    width_str  = _get(r"width=(\d+)", out)
-    height_str = _get(r"height=(\d+)", out)
-    fps_str    = _get(r"r_frame_rate=(\S+)", out)
-    codec      = _get(r"codec_name=(\w+)", out, "unknown")
-    sample_rate= _get(r"sample_rate=(\d+)", out, "0")
-    channels   = _get(r"channels=(\d+)", out, "0")
-    pix_fmt    = _get(r"pix_fmt=(\S+)", out, "unknown")
-    audio_flag = "codec_type=audio" in out
+    v_stream = None
+    a_stream = None
+    for s in streams:
+        ct = str(s.get("codec_type") or "").lower()
+        if ct == "video" and v_stream is None:
+            # 跳过内嵌封面图（mjpeg/png attached_pic），优先选真实视频轨
+            if str(s.get("codec_name") or "").lower() not in ("mjpeg", "png", "bmp"):
+                v_stream = s
+        elif ct == "audio" and a_stream is None:
+            a_stream = s
+    if v_stream is None:
+        for s in streams:
+            if str(s.get("codec_type") or "").lower() == "video":
+                v_stream = s
+                break
 
     try:
-        w = int(width_str) if width_str else 0
-        h = int(height_str) if height_str else 0
+        dur = float(fmt.get("duration") or 0.0)
     except Exception:
-        w = h = 0
+        dur = 0.0
+
+    w = int((v_stream or {}).get("width") or 0)
+    h = int((v_stream or {}).get("height") or 0)
+    codec = str((v_stream or {}).get("codec_name") or "unknown")
+    pix_fmt = str((v_stream or {}).get("pix_fmt") or "unknown")
 
     fps = 30.0
+    fps_str = str((v_stream or {}).get("avg_frame_rate") or (v_stream or {}).get("r_frame_rate") or "")
     if fps_str and "/" in fps_str:
         try:
-            n, d = fps_str.split("/")
-            fps = float(n) / float(d)
+            n, d = fps_str.split("/", 1)
+            dn = float(d)
+            if dn > 0:
+                val = float(n) / dn
+                if 1.0 <= val <= 240.0:
+                    fps = val
         except Exception:
             pass
+
+    audio_flag = a_stream is not None
+    audio_codec = str((a_stream or {}).get("codec_name") or "none")
+    sample_rate = str((a_stream or {}).get("sample_rate") or "0")
+    channels = str((a_stream or {}).get("channels") or "0")
 
     result = {
         "dur":         dur,
@@ -1671,6 +1576,7 @@ def probe_file(path):
         "height":      h,
         "fps":         round(fps),
         "codec":       codec,
+        "audio_codec": audio_codec,
         "sample_rate": sample_rate,
         "channels":    channels,
         "pix_fmt":     pix_fmt,
@@ -1678,6 +1584,9 @@ def probe_file(path):
     }
 
     with _PROBE_CACHE_LOCK:
+        old = _PROBE_CACHE.get(key)
+        if isinstance(old, dict) and "content_hash" in old:
+            result["content_hash"] = old["content_hash"]
         _PROBE_CACHE[key] = result
 
     return result
@@ -1702,12 +1611,13 @@ def get_video_info(path):
         if path in VIDEO_INFO_CACHE:
             return VIDEO_INFO_CACHE[path]
     info = probe_file(path)
-    if not info or info["width"] == 0:
+    if not info or info.get("width", 0) == 0:
         return None
     tup = (
         info["width"], info["height"], info["fps"],
-        info["codec"], info["sample_rate"],
-        info["channels"], info["pix_fmt"]
+        info["codec"], info.get("has_audio", False),
+        info.get("audio_codec", "none"),
+        info["sample_rate"], info["channels"], info["pix_fmt"]
     )
     with _VIDEO_AUDIO_CACHE_LOCK:
         VIDEO_INFO_CACHE[path] = tup
@@ -1729,11 +1639,12 @@ def has_audio(path):
 # 对一批文件路径并发执行 probe_file，UI 回调实时更新进度
 # =========================================================
 
-def scan_materials_parallel(files, on_progress=None, max_workers=8):
+def scan_materials_parallel(files, on_progress=None, max_workers=8, with_hash=False):
     """
     files       : 文件路径列表
     on_progress : 可选回调 fn(done, total)
     max_workers : 并发线程数，默认 8（IO 密集型）
+    with_hash   : 是否在工作线程中顺带并发计算 file_hash，避免主线程串行读盘
     返回 list[dict | None]，顺序与 files 一致。
     """
 
@@ -1743,7 +1654,13 @@ def scan_materials_parallel(files, on_progress=None, max_workers=8):
     lock = threading.Lock()
 
     def _probe(idx, path):
-        return idx, probe_file(path)
+        info = probe_file(path)
+        if with_hash and info is not None and info.get("dur", 0) > 0 and info.get("width", 0) > 0:
+            try:
+                file_hash(path)
+            except Exception:
+                pass
+        return idx, info
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
@@ -1757,14 +1674,12 @@ def scan_materials_parallel(files, on_progress=None, max_workers=8):
                 done_count += 1
                 if on_progress:
                     on_progress(done_count, total)
-                # 每 50 个文件落盘一次，防止中途崩溃丢失全部 probe 结果
                 if done_count % 50 == 0:
                     try:
                         _save_probe_cache()
                     except Exception:
                         pass
 
-    # 全部完成后持久化缓存（批量写一次，避免频繁 IO）
     _save_probe_cache()
     return results
 
@@ -1837,7 +1752,8 @@ def scan_files_with_cache(dirs: list) -> list:
 
         current_sig = _dir_tree_signature(d)
 
-        cached = _glob_cache.get(d)
+        with _GLOB_CACHE_LOCK:
+            cached = _glob_cache.get(d)
 
         # 目录树签名未变化（含所有子目录），直接复用
         if cached and cached.get("sig") == current_sig:
@@ -1852,18 +1768,19 @@ def scan_files_with_cache(dirs: list) -> list:
                 recursive=True
             )
 
-        _glob_cache[d] = {
-            "sig": current_sig,
-            "files": found
-        }
+        with _GLOB_CACHE_LOCK:
+            _glob_cache[d] = {
+                "sig": current_sig,
+                "files": found
+            }
 
         all_files.extend(found)
 
-    # 去重（同一文件可能被多个目录扫到）
+    # 去重（Windows 路径大小写不敏感，统一 normcase + normpath）
     seen = set()
     result = []
     for f in all_files:
-        norm = os.path.normpath(f)
+        norm = os.path.normcase(os.path.normpath(f))
         if norm not in seen:
             seen.add(norm)
             result.append(f)
@@ -1934,12 +1851,11 @@ def file_hash(path):
         # 读取失败时回退到路径 hash（降级，不崩溃）
         result = hashlib.md5(path.encode()).hexdigest()
 
-    # 回写进 probe_cache，下次直接命中
+    # 回写进 probe_cache（仅在已有完整 probe 条目时附加，避免写入残缺字典污染 probe_file 缓存）
     with _PROBE_CACHE_LOCK:
-        if key in _PROBE_CACHE:
-            _PROBE_CACHE[key]["content_hash"] = result
-        else:
-            _PROBE_CACHE[key] = {"content_hash": result}
+        entry = _PROBE_CACHE.get(key)
+        if isinstance(entry, dict) and "dur" in entry:
+            entry["content_hash"] = result
 
     return result
 
@@ -1974,16 +1890,17 @@ def similarity(a, b):
 # 返回值：[0, 1]，越高表示该素材越泛滥
 # =========================================================
 
-def material_exposure_rate(mat_hash, use_count, history_use_count, total_slots):
+def material_exposure_rate(mat_hash, use_count, history_use_count, total_slots, extra_count=0):
     """
     mat_hash         : 素材 hash
     use_count        : 本批次使用次数 dict {hash: count}
     history_use_count: 历史使用次数 dict {hash: count}（可传空 dict）
     total_slots      : 本批次 + 历史 总"槽位数"（所有视频的段数总和）
+    extra_count      : 当前待校验组合内该素材的出现次数（默认 0，校验候选组合时应传入 >=1）
     """
     if total_slots <= 0:
         return 0.0
-    cur = use_count.get(mat_hash, 0)
+    cur = use_count.get(mat_hash, 0) + int(extra_count or 0)
     his = history_use_count.get(mat_hash, 0)
     return (cur + his) / total_slots
 
@@ -2047,8 +1964,9 @@ def get_author(name):
     result = []
     try:
         stem = os.path.splitext(name)[0]
-        # 先整体 NFKC，使全角＋分隔符也能正确拆分
+        # 先整体 NFKC，并把全角破折号统一为半角 -，避免分隔失败
         stem = unicodedata.normalize("NFKC", stem)
+        stem = re.sub(r"[－—−–]", "-", stem)
         parts = stem.split("-")
         if len(parts) >= 2:
             raw = parts[1].strip()
@@ -2560,32 +2478,46 @@ def weighted_pick(pool):
 # 预估
 # =========================================================
 
+def _unique_mats(mats):
+    """按内容 hash 去重素材列表（无 hash 时退回路径去重），用于容量与复用统计。"""
+    seen = set()
+    out = []
+    for m in (mats or []):
+        k = m.get("hash") or os.path.normcase(os.path.normpath(str(m.get("path") or "")))
+        if k not in seen:
+            seen.add(k)
+            out.append(m)
+    return out
+
+
 def estimate_capacity(mats, cfg, dynamic_max_use=None):
     """
-    预估可生成条数，约束条件与 build_combos 完全一致：
-    同时考虑 max_use 复用限制 和 exposure 曝光率限制，
-    确保预估值与实际生成结果吻合。
+    预估可生成条数（按去重后的唯一素材计算）：
+    - formula 模式：受最弱必需分类 (have * max_use // count) 与曝光下限约束；自定义公式为空返回 0
+    - seg 模式：受 (n_mats * max_use // seg) 约束；n_mats < 3 时单素材曝光率必 > 35% 返回 0；
+                勾选 opener_only 时再按 (opener_have * max_use) 封顶
+    - time 模式：过滤 0 < dur <= max 后，总可用时长 = sum(dur) * max_use，除以 min_dur；
+                勾选 opener_only 时再按 (opener_have * max_use) 封顶
     """
     effective_max_use = dynamic_max_use if dynamic_max_use is not None else MAX_USE
 
-    if not mats:
+    uniq = _unique_mats(mats)
+    if not uniq:
         return 0
 
     MATERIAL_EXPOSURE_LIMIT = 0.35
+    n_mats = len(uniq)
+    opener_have = sum(1 for m in uniq if m.get("type") == "opener")
+    opener_only = bool(cfg.get("opener_only", False))
 
-    # exposure 约束：每个素材最多占总槽位的 35%
-    # 反推：total_slots * 0.35 >= 1 次使用
-    # 即 total_slots >= 1/0.35 ≈ 2.86，取整为 3
-    # 每个素材最多被用 floor(total_slots * 0.35) 次
-    # 用最保守的估算：假设所有素材都被均匀使用
-    n_mats = len(mats)
-
-    if cfg["mode"] == "formula":
-        formula = _active_formula(cfg) or FORMULA_A
+    if cfg.get("mode") == "formula":
+        formula = _active_formula(cfg)
+        if not formula:
+            return 0
 
         avg_seg = len(formula)
         type_count = {}
-        for m in mats:
+        for m in uniq:
             t = m.get("type", "normal")
             type_count[t] = type_count.get(t, 0) + 1
 
@@ -2603,36 +2535,41 @@ def estimate_capacity(mats, cfg, dynamic_max_use=None):
 
         formula_cap = min(caps)
 
-        # =================================================
-        # 曝光率约束对「固定公式」不构成条数上限：
-        #   某类素材每条用 count 个、共 have 个，平均每素材使用
-        #   次数 = result*count/have；约束为 ≤ 0.35*result*avg_seg。
-        #   两边的 result 约掉 → count/have ≤ 0.35*avg_seg，
-        #   与结果条数无关（要么恒成立，要么恒不成立）。
-        # 因此公式模式的可生成条数由 max_use（formula_cap）决定。
-        # 仅当某类素材稀少到连曝光下限都无法满足时，标记为不可行。
-        # =================================================
         for t, count in need.items():
             have = type_count.get(t, 0)
-            if have > 0 and (count / have) > (MATERIAL_EXPOSURE_LIMIT * avg_seg):
+            if have == 0 or (count / have) > (MATERIAL_EXPOSURE_LIMIT * avg_seg):
                 return 0
 
         return formula_cap
 
-    if cfg["mode"] == "seg":
-        if cfg["seg"] <= 0:
+    if cfg.get("mode") == "seg":
+        seg = int(cfg.get("seg") or 0)
+        if seg <= 0:
             return 0
-        seg = cfg["seg"]
-        max_use_cap = (n_mats * effective_max_use) // seg
-        # exposure 约束
-        exposure_cap = int(n_mats * MATERIAL_EXPOSURE_LIMIT * effective_max_use)
-        return min(max_use_cap, exposure_cap)
+        # 均匀使用下每个素材至少占 1/n_mats 的槽位，若 1/n_mats > 0.35 (即 n_mats < 3) 则曝光必超限
+        if n_mats < 3:
+            return 0
+        cap = (n_mats * effective_max_use) // seg
+        if opener_only:
+            cap = min(cap, opener_have * effective_max_use)
+        return max(0, cap)
 
     # time 模式
-    total = sum(m["dur"] for m in mats)
-    if cfg["min"] <= 0:
+    lo = float(cfg.get("min") or 0)
+    hi = float(cfg.get("max") or 0)
+    if lo <= 0:
         return 0
-    return int(total // cfg["min"])
+    if hi > 0 and hi < lo:
+        lo, hi = hi, lo
+    usable = [m for m in uniq if m.get("dur", 0) > 0 and (hi <= 0 or m["dur"] <= hi)]
+    if not usable:
+        return 0
+    total_usable_dur = sum(m["dur"] for m in usable) * effective_max_use
+    cap = int(total_usable_dur // lo)
+    if opener_only:
+        usable_openers = sum(1 for m in usable if m.get("type") == "opener")
+        cap = min(cap, usable_openers * effective_max_use)
+    return max(0, cap)
 
 # =========================================================
 # 历史记录（JSONL 格式，一行一条，追加写入）
@@ -2672,30 +2609,35 @@ def save_history(ids, *, project="", stitch="", fmt="", segs=0, seg_types="",
         if clean_dirs:
             record["dirs"] = clean_dirs
     new_line = json.dumps(record, ensure_ascii=False)
-    # 检查行数，超限时截断
-    if os.path.exists(history_file):
-        try:
-            with open(history_file, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-            # 兼容旧版 JSON 数组（[[...],[...]] 格式），先迁移到 JSONL
-            # 注意：JSONL 每行也以 ["hash",...] 开头，不能用 startswith("[")
-            if lines and lines[0].strip().startswith("[["):
-                old_data = json.loads("".join(lines))
-                lines = [
-                    json.dumps(row, ensure_ascii=False) + "\n"
-                    for row in old_data
-                ]
-                with open(history_file, "w", encoding="utf-8") as f:
-                    f.writelines(lines)
-            if len(lines) >= HISTORY_MAX_LINES:
-                # 保留最新的后半段
-                keep = lines[-(HISTORY_MAX_LINES // 2):]
-                with open(history_file, "w", encoding="utf-8") as f:
-                    f.writelines(keep)
-        except Exception:
-            pass
-    with open(history_file, "a", encoding="utf-8") as f:
-        f.write(new_line + "\n")
+    with _HISTORY_LOCK:
+        # 检查行数，超限时原子截断，避免并发写损坏历史文件
+        if os.path.exists(history_file):
+            try:
+                with open(history_file, "r", encoding="utf-8") as f:
+                    lines = f.readlines()
+                rewrote = False
+                if lines and lines[0].strip().startswith("[["):
+                    old_data = json.loads("".join(lines))
+                    lines = [
+                        json.dumps(row, ensure_ascii=False) + "\n"
+                        for row in old_data
+                    ]
+                    rewrote = True
+                if len(lines) >= HISTORY_MAX_LINES:
+                    lines = lines[-(HISTORY_MAX_LINES // 2):]
+                    rewrote = True
+                    log_info(f"[历史] 历史记录达到上限 {HISTORY_MAX_LINES}，已保留最新 {len(lines)} 条")
+                if rewrote:
+                    tmp = f"{history_file}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        f.writelines(lines)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp, history_file)
+            except Exception:
+                pass
+        with open(history_file, "a", encoding="utf-8") as f:
+            f.write(new_line + "\n")
 
 
 def build_history_data_raw():
@@ -2858,41 +2800,39 @@ _TYPE_CN_REV = {v: k for k, v in FORMULA_TYPES.items()}
 # 补充 normal（FORMULA_TYPES 中没有）
 _TYPE_CN_REV["normal"] = "普通"
 
-def build_formula_combo(mats, formula):
+def build_formula_combo(mats, formula, use_count=None, max_use=None):
 
     combo = []
-
     used = set()
 
     for t in formula:
-
-        pool = [
-
-            m for m in mats
-
-            if m["type"] == t
-            and m["path"] not in used
-        ]
+        if use_count is not None and max_use is not None:
+            pool = [
+                m for m in mats
+                if m["type"] == t
+                and m["path"] not in used
+                and use_count.get(m["hash"], 0) < max_use
+            ]
+        else:
+            pool = [
+                m for m in mats
+                if m["type"] == t
+                and m["path"] not in used
+            ]
 
         if not pool:
             return []
 
         pick = weighted_pick(pool) or random.choice(pool)
-
         combo.append(pick)
-
         used.add(pick["path"])
 
     return combo
 
 # =========================================================
 # 素材库阶段自适应（建设期 / 中期 / 稳定期）
-# 以「公式涉及分类的平均每类素材量 C」为驱动指标，
-# 对应执行方案 50 / 100 条的重复度阶段分界：
-#   建设期  C < 50   重复风险高 → 相似度更严、比对历史、复用封顶低
-#   中期    50~100   逐步脱险   → 适中
-#   稳定期  C > 100  已稳定     → 放松阈值、关历史比对、提性能
-# 非公式模式维持原有行为（不引入自适应，避免影响次要链路）。
+# 同时校验公式涉及分类的「平均每类唯一素材数 C」与「短板分类最小值 min_c」，
+# 避免某一类素材极多掩盖另一类仅有寥寥数条的严重短板。
 # =========================================================
 
 def library_stage(mats, formula):
@@ -2904,16 +2844,17 @@ def library_stage(mats, formula):
       stage        阶段名（用于展示/日志）
     """
     if formula:
+        uniq = _unique_mats(mats)
         cats = set(formula)
         type_count = {}
-        for m in mats:
+        for m in uniq:
             t = m.get("type", "normal")
             if t in cats:
                 type_count[t] = type_count.get(t, 0) + 1
-        # 平均每类（含数量为 0 的分类，真实反映短板）
-        c = sum(type_count.get(t, 0) for t in cats) / max(len(cats), 1)
+        counts = [type_count.get(t, 0) for t in cats]
+        c = sum(counts) / max(len(cats), 1)
+        min_c = min(counts) if counts else 0
     else:
-        # 非公式模式：保持现有行为（中性参数）
         return {
             "sim_limit": SIM_LIMIT,
             "hist_window": 0,
@@ -2921,9 +2862,10 @@ def library_stage(mats, formula):
             "stage": "—",
         }
 
-    if c < 50:
+    # 短板保护：均值达标但最弱类严重偏少时降档处理
+    if c < 50 or min_c < 10:
         return {"sim_limit": 0.55, "hist_window": 150, "max_use_cap": 3, "stage": "建设期"}
-    elif c <= 100:
+    elif c <= 100 or min_c < 30:
         return {"sim_limit": 0.60, "hist_window": 400, "max_use_cap": 4, "stage": "中期"}
     else:
         return {"sim_limit": 0.65, "hist_window": 0, "max_use_cap": 6, "stage": "稳定期"}
@@ -2941,64 +2883,37 @@ def _active_formula(cfg):
     return FORMULA_A
 
 # =========================================================
-# 动态复用限制
+# 动态复用限制（仅按本批次需求与有效唯一素材数计算，不再混入历史总量导致永久“危险”）
 # =========================================================
 
 def calculate_dynamic_max_use(
     target_count,
     avg_segments,
     all_materials,
-    history_data,
+    history_data=None,
     formula=None
 ):
+    uniq = _unique_mats(all_materials)
+    if formula:
+        cats = set(formula)
+        eff_mats = [m for m in uniq if m.get("type", "normal") in cats]
+        effective_count = len(eff_mats)
+    else:
+        effective_count = len(uniq)
 
-    total_mats_count = len(all_materials)
-
-    if total_mats_count == 0:
+    if effective_count == 0:
         return 3
 
-    # =================================================
-    # 历史素材使用统计
-    # =================================================
+    seg_f = float(avg_segments or 0)
+    if seg_f <= 0:
+        seg_f = 5.0
 
-    total_history_used = 0
-
-    for record in history_data:
-
-        total_history_used += len(record)
-
-    # =================================================
-    # 本次任务需求
-    # =================================================
-
-    new_task_demand = (
-        target_count * avg_segments
-    )
-
-    # =================================================
-    # 动态复用（原有公式）
-    # =================================================
-
-    dynamic_limit = math.ceil(
-
-        (
-            total_history_used +
-            new_task_demand
-        )
-
-        / total_mats_count
-
-    ) + 1
-
+    # 本批次每素材理论均摊使用次数 + 1 余量
+    new_task_demand = max(1.0, float(target_count or 1)) * seg_f
+    dynamic_limit = math.ceil(new_task_demand / effective_count) + 1
     base = max(3, dynamic_limit)
 
-    # =================================================
-    # 阶段封顶 + 产能下限夹逼
-    #   上限：按素材库阶段封顶，阻止长期无限膨胀
-    #   下限：保证最弱分类仍能凑够目标条数（产能优先）
-    # =================================================
-
-    cap = library_stage(all_materials, formula)["max_use_cap"]
+    cap = library_stage(uniq, formula)["max_use_cap"]
     capped = min(base, cap)
 
     feasibility_floor = 3
@@ -3007,7 +2922,7 @@ def calculate_dynamic_max_use(
         for t in formula:
             need[t] = need.get(t, 0) + 1
         type_count = {}
-        for m in all_materials:
+        for m in uniq:
             tt = m.get("type", "normal")
             if tt in need:
                 type_count[tt] = type_count.get(tt, 0) + 1
@@ -3094,11 +3009,16 @@ def build_combos(mats, cfg, max_use, history_data=None):
     sim_limit = _stage["sim_limit"]
     hist_window = _stage["hist_window"]
 
-    # 仅在建设期/中期启用：与最近 N 条历史比对相似度，抑制跨批次近似片
+    # 仅在建设期/中期启用：与最近 N 条历史比对相似度，建立倒排索引避免 O(n^2) 全表扫
     recent_history = (
         [tuple(sorted(r)) for r in history_data[-hist_window:]]
         if hist_window > 0 else []
     )
+    _hist_inv = {}
+    for _hi, _hr in enumerate(recent_history):
+        for _hh in set(_hr):
+            _hist_inv.setdefault(_hh, []).append(_hi)
+    _combo_inv = {}
 
     log_info(
         f"[阶段] {_stage['stage']}  相似度阈值={sim_limit}  "
@@ -3182,11 +3102,16 @@ def build_combos(mats, cfg, max_use, history_data=None):
 
         if cfg["mode"] == "formula":
 
-            formula = _active_formula(cfg) or FORMULA_A
+            formula = _active_formula(cfg)
+            if not formula:
+                stats["invalid"] += 1
+                break
 
             combo = build_formula_combo(
                 mats,
-                formula
+                formula,
+                use_count=use_count,
+                max_use=max_use,
             )
 
             if len(combo) != len(formula):
@@ -3388,16 +3313,16 @@ def build_combos(mats, cfg, max_use, history_data=None):
 
                 if len(combo) >= 2 and random.random() < 0.5:
 
+                    used_types_no_last = {m["type"] for m in combo[:-1]}
                     promos = [
-
                         m for m in mats
-
                         if m["type"] == "promo"
                         and m not in combo
+                        and use_count.get(m["hash"], 0) < max_use
+                        and (not cfg.get("type_limit", False) or "promo" not in used_types_no_last)
                     ]
 
                     if promos:
-
                         combo[-1] = weighted_pick(promos)
 
         # =================================================
@@ -3483,119 +3408,95 @@ def build_combos(mats, cfg, max_use, history_data=None):
             continue
 
         # =================================================
-        # 历史相似度限制（建设期/中期启用，按阶段动态）
-        # 与最近 hist_window 条历史比对，抑制"昨天那条似曾相识"
+        # 历史相似度限制（倒排索引仅比对有交集的候选）
         # =================================================
 
-        if recent_history and any(
-            similarity(ids, h) > sim_limit
-            for h in recent_history
-        ):
-
-            stats["hist_similar"] += 1
-
-            fail_streak += 1
-
-            continue
+        if recent_history:
+            _cand_hi = set()
+            for _hh in ids:
+                _cand_hi.update(_hist_inv.get(_hh, ()))
+            if any(similarity(ids, recent_history[_hi]) > sim_limit for _hi in _cand_hi):
+                stats["hist_similar"] += 1
+                fail_streak += 1
+                continue
 
         # =================================================
-        # 组合级相似度限制（本批次，阈值按阶段动态）
+        # 组合级相似度限制（本批次，倒排索引加速）
         # =================================================
 
-        if any(
-
-            similarity(ids, c["ids"]) > sim_limit
-
-            for c in combos
-        ):
-
-            stats["similar"] += 1
-
-            fail_streak += 1
-
-            continue
+        if combos:
+            _cand_ci = set()
+            for _hh in ids:
+                _cand_ci.update(_combo_inv.get(_hh, ()))
+            if any(similarity(ids, combos[_ci]["ids"]) > sim_limit for _ci in _cand_ci):
+                stats["similar"] += 1
+                fail_streak += 1
+                continue
 
         # =================================================
-        # 单素材使用次数上限（本批次）
+        # 单素材使用次数上限（本批次，含同组合内重复次数）
         # =================================================
+
+        combo_hash_cnt = {}
+        for m in combo:
+            mh = m["hash"]
+            combo_hash_cnt[mh] = combo_hash_cnt.get(mh, 0) + 1
 
         over = False
-
-        for m in combo:
-
-            if use_count.get(m["hash"], 0) >= max_use:
-
+        for mh, add_cnt in combo_hash_cnt.items():
+            if use_count.get(mh, 0) + add_cnt > max_use:
                 over = True
                 break
 
         if over:
-
             stats["overuse"] += 1
-
             fail_streak += 1
-
             continue
 
         # =================================================
-        # 单素材曝光率限制（本批次 + 历史综合）
-        # 本批次槽位 = 已生成视频的总段数 + 本次 combo 长度
+        # 单素材曝光率限制（修正：分子计入本条 +1 与同组重复次数；
+        # 同时校验「历史+本批」与「本批次」曝光率，槽位数 >= 3 时生效）
         # =================================================
 
         current_slots = sum(len(c["list"]) for c in combos) + len(combo)
-
         total_slots = history_total_slots + current_slots
 
         exposure_bad = False
-
-        for m in combo:
-
-            rate = material_exposure_rate(
-                m["hash"],
-                use_count,
-                history_use_count,
-                total_slots
-            )
-
-            if rate > MATERIAL_EXPOSURE_LIMIT:
-
-                exposure_bad = True
-                break
+        for mh, add_cnt in combo_hash_cnt.items():
+            if total_slots >= 3:
+                rate = material_exposure_rate(
+                    mh, use_count, history_use_count, total_slots, extra_count=add_cnt
+                )
+                if rate > MATERIAL_EXPOSURE_LIMIT:
+                    exposure_bad = True
+                    break
+            if current_slots >= 3 and len(combos) >= 1:
+                batch_rate = (use_count.get(mh, 0) + add_cnt) / current_slots
+                if batch_rate > MATERIAL_EXPOSURE_LIMIT:
+                    exposure_bad = True
+                    break
 
         if exposure_bad:
-
             stats["exposure"] += 1
-
             fail_streak += 1
-
             continue
 
         # =================================================
-        # 记录使用次数
+        # 记录使用次数与倒排索引
         # =================================================
 
-        for m in combo:
+        for mh, add_cnt in combo_hash_cnt.items():
+            use_count[mh] = use_count.get(mh, 0) + add_cnt
 
-            use_count[m["hash"]] = (
-
-                use_count.get(m["hash"], 0) + 1
-            )
-
-        # =================================================
-        # 保存组合
-        # =================================================
-
+        _new_ci = len(combos)
         combos.append({
-
             "list": combo,
-
             "ids": ids
         })
+        for _hh in set(ids):
+            _combo_inv.setdefault(_hh, []).append(_new_ci)
 
         used.add(ids)
-
-        # =================================================
-        # 成功生成后重置失败计数
-        # =================================================
 
         fail_streak = 0
 
@@ -3680,7 +3581,7 @@ def process_video(paths, out, mode, res, fps,
                 dx = dx - (dx % 2)
                 dy = dy - (dy % 2)
                 crop_filter = (
-                    f"scale={sw}:{sh}:force_original_aspect_ratio=disable,"
+                    f"scale={sw}:{sh}:force_original_aspect_ratio=increase,"
                     f"crop={W}:{H}:{dx}:{dy},"
                 )
             else:
@@ -3792,15 +3693,18 @@ def process_video(paths, out, mode, res, fps,
         return cpu_cmd
 
     def _run_ffmpeg(run_cmd):
-        """执行 ffmpeg，进程对象暴露到模块级供停止按钮 kill"""
+        """执行 ffmpeg，持锁登记进程并二次校验 stop_event，避免停止竞态漏杀"""
         global _current_ffmpeg_proc
-        proc = subprocess.Popen(
-            run_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=_NO_WINDOW
-        )
-        _current_ffmpeg_proc = proc
+        with _FFMPEG_PROC_LOCK:
+            if stop_event and stop_event.is_set():
+                raise RuntimeError("__STOPPED__")
+            proc = subprocess.Popen(
+                run_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=_NO_WINDOW
+            )
+            _current_ffmpeg_proc = proc
         try:
             _, stderr_bytes = proc.communicate(timeout=3600)
         except subprocess.TimeoutExpired:
@@ -3808,7 +3712,9 @@ def process_video(paths, out, mode, res, fps,
             proc.communicate()
             raise Exception("FFmpeg 超时被终止")
         finally:
-            _current_ffmpeg_proc = None
+            with _FFMPEG_PROC_LOCK:
+                if _current_ffmpeg_proc is proc:
+                    _current_ffmpeg_proc = None
         return proc.returncode, stderr_bytes.decode(errors="ignore")
 
     try:
@@ -3911,10 +3817,12 @@ def run(cfg, stop_event=None, precomputed=None):
 
             probe_results = scan_materials_parallel(
                 files,
-                on_progress=_on_scan_progress
+                on_progress=_on_scan_progress,
+                with_hash=True,
             )
 
         mats = []
+        _roots = cfg.get("input_dirs", []) or []
 
         # 素材库中最新文件的 mtime，一次性计算，供 get_time_bonus 使用
         newest_mtime = max(
@@ -3924,10 +3832,10 @@ def run(cfg, stop_event=None, precomputed=None):
 
         for f, info in zip(files, probe_results):
 
-            if info is None:
+            if info is None or info.get("dur", 0) <= 0 or info.get("width", 0) <= 0:
                 continue
 
-            t = detect_type(f)
+            t = detect_type(f, roots=_roots)
 
             base_w    = get_weight(t)
             name_bonus = get_name_bonus(f)
@@ -3936,17 +3844,11 @@ def run(cfg, stop_event=None, precomputed=None):
             final_w   = max(1, base_w + name_bonus + time_bonus + week_bonus)
 
             mats.append({
-
                 "path": f,
-
                 "name": os.path.basename(f),
-
                 "dur": info["dur"],
-
                 "hash": file_hash(f),
-
                 "type": t,
-
                 "weight": final_w
             })
 
@@ -4033,15 +3935,17 @@ def run(cfg, stop_event=None, precomputed=None):
 
         total_duration = 0
         total_segments = 0
+        success_count = 0
+        stopped_by_user = False
         failed_videos = []
         loop_start_time = time.time()
 
         for i, c in enumerate(combos):
 
             if stop_event and stop_event.is_set():
+                stopped_by_user = True
                 log_info("用户中断生成")
-                ui_status("已停止")
-                ui_progress(0)
+                ui_status(f"已停止（完成 {success_count}/{total_count}）")
                 call_in_main(_reset_progress_detail)
                 if ui_item:
                     ui_item("stop", i + 1, total_count)
@@ -4062,9 +3966,8 @@ def run(cfg, stop_event=None, precomputed=None):
                 ui_status(f"生成 {i+1}/{total_count}")
                 ui_progress_detail(i+1, total_count)
 
-            ui_progress(
-                (i + 1) / total_count * 100
-            )
+            # 单调递增进度：前 20% 为扫描，后 80% 按已完成进度推进
+            ui_progress(20.0 + (i / max(total_count, 1)) * 80.0)
 
             if ui_item:
                 ui_item("start", i + 1, total_count)
@@ -4140,17 +4043,24 @@ def run(cfg, stop_event=None, precomputed=None):
                     stop_event=stop_event,
                 )
             except Exception as video_err:
-                fail_msg = str(video_err)
-                log_error(
-                    f"[第{i+1}条] 生成失败：{fail_msg}"
-                )
-                # 删除可能生成的残缺文件
+                # 清理可能生成的残缺文件
                 if os.path.exists(out):
                     try:
                         os.remove(out)
                     except Exception:
                         pass
-                # 跳过本条，继续生成下一条
+                # 用户主动中断：不记为失败，立即退出循环
+                if (stop_event and stop_event.is_set()) or str(video_err) == "__STOPPED__":
+                    stopped_by_user = True
+                    log_info(f"[第{i+1}条] 用户中断生成，已清理未完成文件")
+                    ui_log(f"[{i+1}/{total_count}] ⏹ 已停止")
+                    if ui_item:
+                        ui_item("stop", i + 1, total_count)
+                    break
+                fail_msg = str(video_err)
+                log_error(
+                    f"[第{i+1}条] 生成失败：{fail_msg}"
+                )
                 failed_videos.append({
                     "index": i + 1,
                     "reason": fail_msg[:120]
@@ -4158,8 +4068,10 @@ def run(cfg, stop_event=None, precomputed=None):
                 ui_log(f"[{i+1}/{total_count}] ❌ 失败：{fail_msg[:50]}")
                 if ui_item:
                     ui_item("fail", i + 1, total_count, fail_msg[:80])
+                ui_progress(20.0 + ((i + 1) / max(total_count, 1)) * 80.0)
                 continue
 
+            success_count += 1
             total_duration += sum(
                 m["dur"] for m in c["list"]
             )
@@ -4185,7 +4097,6 @@ def run(cfg, stop_event=None, precomputed=None):
                 dirs         = cfg.get("input_dirs") or [],
             )
 
-            # 成功日志：显示本条素材结构
             _seg_types = " → ".join(
                 _TYPE_CN.get(m["type"], m["type"])
                 for m in c["list"]
@@ -4193,90 +4104,91 @@ def run(cfg, stop_event=None, precomputed=None):
             ui_log(f"[{i+1}/{total_count}] ✅ {_seg_types}")
             if ui_item:
                 ui_item("ok", i + 1, total_count, os.path.basename(out))
+            ui_progress(20.0 + ((i + 1) / max(total_count, 1)) * 80.0)
+
         # =================================================
-        # 生成不足提示
+        # 统计与结果弹窗（区分「用户停止」「0条可生成」「生成完成」）
         # =================================================
 
-        actual_success = total_count - len(failed_videos)
-        if actual_success < cfg["count"]:
+        elapsed = int(time.time() - start_time)
+        mins = elapsed // 60
+        secs = elapsed % 60
+        mode_cn = {"fast": "极速（无损拷贝）", "safe": "稳定（转码统一）", "smart": "智能"}.get(mode, mode)
+
+        avg_duration = int(total_duration / success_count) if success_count > 0 else 0
+        avg_segments = round(total_segments / success_count, 1) if success_count > 0 else 0
+
+        if stopped_by_user:
+            ui_status(f"已停止（完成 {success_count}/{total_count}）")
+            call_in_main(_reset_progress_detail)
+            log_info(f"用户中断生成：已完成 {success_count}/{total_count} 条，失败 {len(failed_videos)} 条")
+            ui_info(
+                "已停止生成",
+                f"""计划数量：{total_count} 条
+已完成：{success_count} 条
+跳过失败：{len(failed_videos)} 条
+
+已用耗时：{mins}分{secs}秒"""
+            )
+            return
+
+        if success_count < cfg["count"]:
 
             reason_lines = []
             suggest_lines = []
 
             if len(failed_videos) > 0:
-                reason_lines.append(
-                    f"• ffmpeg 渲染失败：{len(failed_videos)} 条"
-                )
+                reason_lines.append(f"• ffmpeg 渲染失败：{len(failed_videos)} 条")
                 suggest_lines.append("• 查看日志确认 ffmpeg 报错原因")
 
+            if stats.get("duplicate", 0) > 0:
+                reason_lines.append(f"• 本轮重复组合/连续重复：{stats['duplicate']} 次")
+                suggest_lines.append("• 增加素材数量，扩大组合空间")
+
             if stats["history"] > 0:
-                reason_lines.append(
-                    f"• 历史组合重复：{stats['history']} 次"
-                )
+                reason_lines.append(f"• 历史组合重复：{stats['history']} 次")
                 suggest_lines.append(f"• 清理历史记录文件：{history_file}")
 
             if stats["similar"] > 0:
-                reason_lines.append(
-                    f"• 组合相似度过高：{stats['similar']} 次"
-                )
+                reason_lines.append(f"• 组合相似度过高：{stats['similar']} 次")
                 suggest_lines.append("• 增加素材种类，提升组合多样性")
 
             if stats.get("hist_similar", 0) > 0:
-                reason_lines.append(
-                    f"• 与近期历史过于相似：{stats['hist_similar']} 次"
-                )
+                reason_lines.append(f"• 与近期历史过于相似：{stats['hist_similar']} 次")
                 suggest_lines.append("• 补充新素材，或待素材量提升后阈值自动放宽")
 
             if stats["overuse"] > 0:
-                reason_lines.append(
-                    f"• 素材复用次数超限：{stats['overuse']} 次"
-                )
+                reason_lines.append(f"• 素材复用次数超限：{stats['overuse']} 次")
                 suggest_lines.append("• 补充同类素材数量")
 
             if stats["exposure"] > 0:
-                reason_lines.append(
-                    f"• 单素材曝光率过高：{stats['exposure']} 次"
-                )
+                reason_lines.append(f"• 单素材曝光率过高：{stats['exposure']} 次")
                 suggest_lines.append("• 增加素材总量，分散使用频率")
 
             if stats["invalid"] > 0:
-                reason_lines.append(
-                    f"• 素材不足/时长不满足：{stats['invalid']} 次"
-                )
-                suggest_lines.append("• 放宽最小/最大时长条件")
+                reason_lines.append(f"• 素材不足/无法凑满公式或目标段数：{stats['invalid']} 次")
+                suggest_lines.append("• 补充缺失分类素材，或调低目标段数/检查自定义公式")
 
             if stats.get("opener", 0) > 0:
-                reason_lines.append(
-                    f"• 勾了「只用开头素材打头」，但拿不到可用的「开头」素材：{stats['opener']} 次"
-                )
-                suggest_lines.append(
-                    "• 补充「开头」类型的素材，或把「仅限开头素材在开头」取消勾选"
-                )
+                reason_lines.append(f"• 勾了「只用开头素材打头」，但拿不到可用的「开头」素材：{stats['opener']} 次")
+                suggest_lines.append("• 补充「开头」类型的素材，或把「仅限开头素材在开头」取消勾选")
 
-            # V12.6：时长模式下凑不进区间的次数（旧版没有这个统计，
-            # 40~50 秒的目标被无声地放过成超长片）
             if stats.get("duration", 0) > 0:
-                reason_lines.append(
-                    f"• 时长凑不进 {cfg['min']}~{cfg['max']} 秒："
-                    f"{stats['duration']} 次"
-                )
+                reason_lines.append(f"• 时长凑不进 {cfg['min']}~{cfg['max']} 秒：{stats['duration']} 次")
                 _shortest = min((m["dur"] for m in mats), default=0)
                 if _shortest > cfg["max"]:
                     suggest_lines.append(
-                        f"• 最短的素材 {_shortest:.1f} 秒，已经超过最大时长 "
-                        f"{cfg['max']} 秒：把最大时长调大，或者先把素材切短"
+                        f"• 最短的素材 {_shortest:.1f} 秒，已经超过最大时长 {cfg['max']} 秒：把最大时长调大，或者先把素材切短"
                     )
                 else:
                     suggest_lines.append(
-                        f"• 素材太短凑不满最小时长 {cfg['min']} 秒："
-                        "把最小时长调小，或者多加素材"
+                        f"• 素材太短凑不满最小时长 {cfg['min']} 秒：把最小时长调小，或者多加素材"
                     )
 
             if not reason_lines:
                 reason_lines.append("• 组合空间不足")
                 suggest_lines.append("• 增加素材数量或放宽时长限制")
 
-            # 去重建议
             seen_s = set()
             unique_suggests = []
             for s in suggest_lines:
@@ -4290,7 +4202,7 @@ def run(cfg, stop_event=None, precomputed=None):
             ui_warning(
                 "生成不足",
                 f"""目标：{cfg['count']} 条
-实际成功：{actual_success} 条
+实际成功：{success_count} 条
 
 原因分析：
 {reasons_txt}
@@ -4299,35 +4211,18 @@ def run(cfg, stop_event=None, precomputed=None):
 {suggests_txt}"""
             )
 
-        # =================================================
-        # 统计信息
-        # =================================================
-
-        elapsed = int(
-            time.time() - start_time
-        )
-
-        mins = elapsed // 60
-        secs = elapsed % 60
-
-        avg_duration = 0
-        avg_segments = 0
-
-        actual_ok = total_count - len(failed_videos)
-
-        if actual_ok > 0:
-            avg_duration = int(total_duration / actual_ok)
-            avg_segments = round(total_segments / actual_ok, 1)
-
         ui_status("完成")
         ui_progress(100)
         call_in_main(_reset_progress_detail)
 
         log_info(
-            f"生成完成，成功输出 {actual_ok} 条，失败 {len(failed_videos)} 条"
+            f"生成完成，成功输出 {success_count} 条，失败 {len(failed_videos)} 条"
         )
 
-        # 构造失败明细文字
+        # 0 条可生成时已弹出「生成不足」，不再重复弹「生成完成（0条）」
+        if total_count == 0:
+            return
+
         if failed_videos:
             fail_detail = "\n失败明细：\n" + "\n".join(
                 f"  第{v['index']}条：{v['reason']}"
@@ -4339,13 +4234,13 @@ def run(cfg, stop_event=None, precomputed=None):
         ui_info(
             "生成完成",
             f"""目标数量：{cfg['count']}
-成功生成：{total_count - len(failed_videos)}
+成功生成：{success_count}
 跳过失败：{len(failed_videos)} 条{fail_detail}
 
 平均视频时长：{avg_duration} 秒
 平均拼接段数：{avg_segments} 段
 
-输出模式：{mode}
+输出模式：{mode_cn}
 
 总耗时：{mins}分{secs}秒"""
         )

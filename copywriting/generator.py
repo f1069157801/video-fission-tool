@@ -253,6 +253,13 @@ def generate_copies(client, pm, db, *, requirement="", product="", project="",
     )
     elapsed = int((time.time() - t0) * 1000)
 
+    # 仅在 AI 成功返回后再累加参考文案引用次数，避免失败/超时虚增计数
+    if refs:
+        try:
+            db.bump_use_count([r["id"] for r in refs if r.get("id") is not None])
+        except Exception:
+            pass
+
     results = parse_multi_results(text)
 
     # 生成后本地扫描：AI 不一定听话，本地再兜一道

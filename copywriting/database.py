@@ -339,67 +339,56 @@ class CopyDB:
             self._migrate()
 
     def _migrate(self):
-        """给旧库补列。老用户的数据不能因为升级就废掉。
+        """基于 PRAGMA user_version 的增量迁移，避免每次启动全表重算哈希。"""
+        cur_ver = int(self._conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+        if cur_ver >= 2:
+            return
 
-        scope  归属（自家 / 对标品牌 / 跨行业参考 / 其他）
-        """
-        cols = {
-            r["name"] for r in
-            self._conn.execute("PRAGMA table_info(copies)").fetchall()
-        }
+        with self._conn:
+            cols = {
+                r["name"] for r in
+                self._conn.execute("PRAGMA table_info(copies)").fetchall()
+            }
 
-        if "scope" not in cols:
-            self._conn.execute(
-                "ALTER TABLE copies ADD COLUMN scope TEXT NOT NULL DEFAULT '自家'")
-            self._conn.execute(
-                "UPDATE copies SET scope='自家' WHERE scope IS NULL OR scope=''")
-            self._conn.commit()
-            cols.add("scope")
-
-        # 查重列：旧库补列并回填存量文案的 hash（归一化后取指纹）
-        if "content_hash" not in cols:
-            self._conn.execute(
-                "ALTER TABLE copies ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
-            for r in self._conn.execute(
-                    "SELECT id, content FROM copies").fetchall():
+            if "scope" not in cols:
                 self._conn.execute(
-                    "UPDATE copies SET content_hash=? WHERE id=?",
-                    (_content_hash(r["content"]), r["id"]))
-            self._conn.commit()
-        else:
-            # 升级后归一化规则可能变强（本次：去标点+全角转半角+形近字），
-            # 存量 hash 用的是旧规则算的，新写入用新规则，会误命中/漏命中。
-            # 这里的判据：探测库里前 5 条非空 content_hash，看是否还能跟当前规则对上。
-            # 不能 100% 判定哪些是旧规则、哪些是新规则，所以兜底全量回填一遍：
-            # 全表重算 hash 一次，幂等，代价 = 一次全表扫。
-            for r in self._conn.execute(
-                    "SELECT id, content, content_hash FROM copies").fetchall():
-                new_h = _content_hash(r["content"])
-                if new_h != (r["content_hash"] or ""):
+                    "ALTER TABLE copies ADD COLUMN scope TEXT NOT NULL DEFAULT '自家'")
+                self._conn.execute(
+                    "UPDATE copies SET scope='自家' WHERE scope IS NULL OR scope=''")
+                cols.add("scope")
+
+            if "content_hash" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE copies ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+                for r in self._conn.execute("SELECT id, content FROM copies").fetchall():
                     self._conn.execute(
                         "UPDATE copies SET content_hash=? WHERE id=?",
-                        (new_h, r["id"]))
-            self._conn.commit()
+                        (_content_hash(r["content"]), r["id"]))
+            else:
+                for r in self._conn.execute(
+                        "SELECT id, content, content_hash FROM copies").fetchall():
+                    new_h = _content_hash(r["content"])
+                    if new_h != (r["content_hash"] or ""):
+                        self._conn.execute(
+                            "UPDATE copies SET content_hash=? WHERE id=?",
+                            (new_h, r["id"]))
 
-        # 索引幂等建（新库/旧库统一走这里；SCHEMA 里不建，旧表缺列会失败）
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_copies_hash ON copies(content_hash)")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_copies_hash ON copies(content_hash)")
 
-        # 项目名归一化：存量数据把近似写法归并
-        # （示例产品礼盒→示例产品、异体字→正字）。每次启动跑一遍，
-        # distinct 数量小，代价可忽略，且幂等。
-        try:
-            for r in self._conn.execute(
-                    "SELECT DISTINCT project FROM copies "
-                    "WHERE project IS NOT NULL AND project <> ''").fetchall():
-                p = r["project"]
-                n = normalize_project(p)
-                if n != p:
-                    self._conn.execute(
-                        "UPDATE copies SET project=? WHERE project=?", (n, p))
-        except Exception:
-            pass
-        self._conn.commit()
+            try:
+                for r in self._conn.execute(
+                        "SELECT DISTINCT project FROM copies "
+                        "WHERE project IS NOT NULL AND project <> ''").fetchall():
+                    p = r["project"]
+                    n = normalize_project(p)
+                    if n != p:
+                        self._conn.execute(
+                            "UPDATE copies SET project=? WHERE project=?", (n, p))
+            except Exception:
+                pass
+
+            self._conn.execute("PRAGMA user_version = 2")
 
     def close(self):
         with self._lock:
@@ -666,15 +655,11 @@ class CopyDB:
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
             picked = [dict(r) for r in rows]
-
-        if picked:
-            self.bump_use_count([r["id"] for r in picked])
         return picked
 
     def get_references_by_ids(self, ids: list) -> list:
         """按指定 ID 取参考文案（「仿写这条」用），保持传入顺序，缺的跳过。
-
-        同样累加 use_count，让统计口径与自动挑选一致。
+        注意：use_count 由调用方在 AI 生成成功后再调用 bump_use_count 累加，避免失败虚增。
         """
         out = []
         with self._lock:
@@ -687,8 +672,6 @@ class CopyDB:
                     continue
                 if row is not None:
                     out.append(dict(row))
-        if out:
-            self.bump_use_count([r["id"] for r in out])
         return out
 
     def bump_use_count(self, ids: list) -> None:

@@ -22,7 +22,9 @@ import webview
 import core
 import deps
 import logger
+import net_utils
 import updater
+from changelog import CHANGELOG
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_INDEX = os.path.join(HERE, "web", "index.html")
@@ -33,174 +35,9 @@ _q = []
 _q_lock = threading.Lock()
 
 _running = False
+_run_lock = threading.RLock()
 _stop_event = threading.Event()
 _cw_proc = None          # AI 文案中心子进程
-
-CHANGELOG = [
-    ("V14.2.0", "2026-12-24", [
-        "主窗口与文案中心统一为同一套石墨中性暗/亮双皮肤工作台风格：石墨灰明度阶梯 + 极细发丝边框 + 单一克制青绿主色，减少多层套框的闷堵感；校准暗/亮皮肤下次级文字、弱化按钮与错误态红字对比度（满足 WCAG AA）；移除顶栏发光圆点、冗余步骤编号与 emoji 标签，导航与分栏选中态统一为「柔和抬升面 + 左侧 3px 主色竖条」，主操作只留一个强调按钮",
-        "主窗口（web/）：拼接预览改为剪辑轨道样式（中性表面 + 左侧 3px 类型色条 + 片段内显示单段时长，宽度与时长成比例）；拼接方式「时长 / 段数 / 公式」改为一体式分段切换；统计区去掉彩色、仅在「缺失类型 > 0」时高亮，缺失项折叠为可展开的「缺 N 类 ▾」；长输出路径默认只显示末尾 3 级目录（悬停看全路径）；运行日志默认折叠为底部单行摘要，点「开始生成」时自动展开",
-        "文案中心（web_cw/）：侧栏统计整理为 2×2 紧凑数据网格；AI 创作 / AI 入库双栏改为视口等高、各自独立滚动，没有生成结果时空态按钮明确置灰禁用；修复 Prompt 页「检测到的变量」中文等宽混排重叠（中文回退无衬线，变量改用 code 胶囊样式）；精简文案库搜索框占位文字避免截断，datalist 输入框补上下拉箭头",
-        "双端弹窗与无障碍：弹窗升级为原生 <dialog> + showModal()，支持焦点锁定、关闭后焦点回收、Esc 关闭与外部点击防误触（兼容不支持 closedby 的旧环境）；右上角统一为 × 图标按钮（配 aria-label），长表单底部操作栏吸底常驻；补全 label 关联及搜索 / 导航 / Tab 列表 / 菜单语义，支持方向键切页、Esc 关闭菜单并还原焦点、Toast 读屏播报；回车搜索 / 添加时判断输入法组合状态，避免中文输入法误触",
-        "表单与表格：档案名、文案正文、产品名等必填项改为就地内联校验（required + aria-invalid / aria-describedby + role=alert，自动聚焦首个错误项，输入即清除）；素材明细表补齐 caption / thead / tbody / scope，数值列右对齐等宽数字，表格区域可键盘滚动；补齐 color-scheme、滚动条样式（不支持 scrollbar-color 的环境回退 WebKit 写法）与高对比模式兜底",
-    ]),
-    ("V14.1.5", "2026-12-22", [
-        "改进素材目录归属检测：不再只认项目档案里固定登记的素材目录，改为综合「档案登记目录 / 历史记录用过的目录 / 路径里的项目名或别名 / 母目录关键词 / 同一日期目录下的分类文件夹 / 同一周期目录」动态判断；同一项目新增日期或分类目录（例如旧用 12.21 目录、本次新加 项目/12.22/种草）、原始素材与裂变成片共用日期目录时不会再误报「不在档案里」；确实无关的目录照旧提醒；生成记录会记下本次素材目录供以后识别",
-        "修复生成确认 / 生成完成提示框、编辑档案等弹窗打开时顶部信息被卷上去（断头）、内容直接触底的问题：弹窗每次换内容都把内容区滚动位置归零；弹窗标题栏固定不滚动、内容区自适应高度并在内部滚动，整体高度限制在窗口内并留上下边距，内容再多也完整显示顶部信息与底部按钮",
-        "目录模板的 {周期} 从「本周一~今天」改为「本周一~本周六」（默认）或「本周一~本周五」（档案里可选）；如果项目目录下已经有本周的周期文件夹（无论周五还是周六写法），自动沿用已有文件夹的名字，不另起新目录",
-        "编辑档案页面的示例改成通用示例（项目A / 项目B、简称一 / 简称二、素材库等），移除示例里的真实项目名称、日期和目录信息",
-    ]),
-    ("V14.1.4", "2026-12-22", [
-        "修复旧驱动换用 FFmpeg「下载、试编都成功，最后替换 ffmpeg.exe 失败」的问题：临时解包目录在 C: 盘、程序目录在 F: 盘时，Windows 的 os.replace 不能跨盘（WinError 17「系统无法将文件移到不同的磁盘驱动器」），试编通过的 2026-01-26 / 7.1 都被判失败，最后保留原来要新驱动的 9.0.2；现在跨盘先复制到程序目录的 .new 临时文件再同盘替换，同盘仍直接原子替换",
-        "下载完成提示区分两种结果：旧驱动 FFmpeg 换装成功写「组件已就绪（已换用兼容旧驱动的 FFmpeg X）」；全部没换成时写「组件已就绪，但兼容旧驱动的 FFmpeg 没换成（仍用 CPU 编码，原因见下载日志）」，不再只显示「组件已就绪」",
-    ]),
-    ("V14.1.3", "2026-12-22", [
-        "旧驱动兜底第一档换成与 V13 同款的 2026-01-26 构建（GyanD 同提交 essentials zip，108 MB）：这份 ffmpeg 运行时按显卡驱动支持的 NVENC 接口版本自动向下兼容，旧驱动机器上能正常做 GPU 编码；原第二档 7.1（写死最低驱动 551.76）和最后兜底 4.2.2 保留，去掉国内常下不动的 6.1.1 档；GPU 诊断提示同步更新",
-        "GitHub 下载镜像从 1 个加到 3 个（gh-proxy.org、ghproxy.net、gh-proxy.com），下载前统一下载测速、按预计耗时选线，镜像慢/挂了自动落回源站或下一条",
-        "修复下载卡死：最后一条线路原来不做失速判定，网络卡住（0 字节不动）时 curl 会一直挂着（实测卡在「正在下载兼容旧驱动的 FFmpeg 6.1.1（第 2/3 档）…」不动）；现在最后一条线路也有放宽的失速中止（<50KB/s 持续 30 秒即中止），卡住就换下一线路/下一档，不会无限等待",
-        "新增「用本机已有的 FFmpeg」：下载遮罩和 GPU 诊断里都可以选一个已有 ffmpeg.exe / ffprobe.exe 的文件夹（例如旧版 V13 程序目录），先对那份 ffmpeg 试编 nvenc，能用就复制到程序目录并切回 GPU 编码，不用重新下载",
-    ]),
-    ("V14.1.2", "2026-12-20", [
-        "旧驱动换 FFmpeg 从「只换 7.1 一档」改为逐档兜底：7.1 → 6.1.1 → 4.2.2（越往后构建越老、要求的显卡驱动门槛越低），每档都是下载 → 解包 → 单独试编 nvenc → 通过才替换 ffmpeg.exe（ffprobe 沿用主源），7.1 过不了会继续试 6.1.1、4.2.2；全部不过则保留当前版本并在日志写明原因",
-        "nvenc 编码/试编参数按 ffmpeg 构建自动切换：ffmpeg 4.4+ 用 -preset p4 -tune hq，4.2.2 这类老版用 -preset medium（老版不认 p4，传 p4 会直接报 Unable to parse option value；降级判定的关键字同步补上这类报错）",
-        "启动后自动静默检查新版本：有新版就弹「发现新版本（当前版本 → 新版本）」，可点「立即更新」（自动下载、替换程序目录并重启）或「暂不更新」（关闭，下次启动再提醒），也可打开发布页面；已是最新、检查失败、正在下载组件或已开着别的弹窗时不打扰；源码方式运行时说明不能自更新",
-        "修复历史记录弹窗顶部「按项目看：」标签被下拉框挤成两行的问题（下拉框改为按内容自适应宽度、标签与下拉框都不折行），并复查了主界面、历史记录、批量改名、关于、更新日志、GPU 诊断、项目档案、删除/清空确认与更新弹窗的同类文字折行 / 横向溢出",
-    ]),
-    ("V14.1.1", "2026-12-20", [
-        "批量改名弹窗「替换文字」一行：单选圆点、文字与两个输入框分开排版，不再被挤成竖排，弹窗变窄时整组自动换行；点输入框会自动勾上「替换文字」",
-        "主界面左栏可拖动调宽：按住左栏和右侧预览之间的分隔条往左/右拖，区块标题、按钮、单选项跟着宽度自动换行；双击分隔条恢复默认宽度，宽度存本机",
-        "首次下载 / 重新下载 FFmpeg 组件后自动试编 nvenc：若这份 ffmpeg 要求更新的 NVIDIA 驱动（如 9.0.2 要求驱动 ≥610.00），自动从国内镜像换用兼容旧驱动的 ffmpeg 7.1，试编通过才替换 ffmpeg.exe（ffprobe 不动），重下后 GPU 编码即可恢复；GPU 诊断提示同步说明",
-    ]),
-    ("V14.1.0", "2026-12-20", [
-        "新增「项目档案」：左侧顶部下拉选项目 → 套用，一键带回这个项目上次的素材目录、项目名称模板（{日期} 自动变今天）、输出目录、条数、拼接方式、命名方式、分辨率等；支持别名（如湿无踪↔湿旡踪、猴头菇↔二猴）；档案存在 data/projects.json，不写死任何项目名或目录层级",
-        "输出目录可按档案自动生成：输出根 + 项目文件夹（可写多级）+ 周期（本周一~本周五或本周六，自动沿用已有本周文件夹）+ 日期 + 类型（裂变/种草），不绑死任何项目名或固定层级",
-        "生成前检查：项目名称里的日期和今天不一致会提醒一键改；素材目录不在档案里、或素材的文件名/所在文件夹里出现别的项目的名称/别名会列出文件提醒（按档案的名称和别名识别，取最长的词为准）；确认框显示输出目录、条数、示例文件名",
-        "命名与数量新增可选开关「去重只算同一项目的记录」（默认关＝和以前一样全局去重）；新生成的历史记录会记下所属档案",
-        "历史记录支持按项目筛选、按某条历史记录的素材组合重新出片；新增「批量改名」工具（预览确认后把成片文件名里的旧日期等文字批量替换，重名自动跳过）",
-        "GPU 诊断：输出设置里可点「GPU 诊断」，逐个用详细日志试编 nvenc/qsv/amf，报告含 ffmpeg 构建版本、NVENC API、显卡驱动、报错原文与判断，保存到 data/gpu_diag.txt；诊断窗口可直接重新下载覆盖 FFmpeg 组件（国内镜像 9.0.2）",
-        "更新包下载：探测与下载全部静默（不再弹黑框控制台）；镜像/源站 × 直连/代理都测速排序，测速与每次尝试结果写进日志",
-    ]),
-    ("V14.0.4", "2026-12-20", [
-        "修复下载测速排序：国内镜像的两个文件（ffmpeg、ffprobe）都会测速，缺一个整条线路就记 0；每个候选最多拉 4MB，避免只测到首包突发速度",
-        "排序规则从「纯速度」改为「预计耗时 = 文件大小 ÷ 实测速度」，68MB 的国内镜像不会因为测速略低被 205MB 的大包抢到前面；测速明细、预计耗时、每条线路实际下载用时都写进程序日志",
-        "下载中途卡慢的判定按最快测速动态收紧：只要还有备用线路，最快测速 ≥1MB/s 时持续 10 秒低于 150~600KB/s 就中止换下一条，不再死等",
-    ]),
-    ("V14.0.3", "2026-12-19", [
-        "GPU 编码器改为「真试编一小段」自检：启动时每个候选编码器（nvenc → qsv → amf）用正式参数试编 0.2 秒，通过才用，失败的原因（驱动过旧等）写进日志；不再只看编码器列表和旧缓存",
-        "某条视频 GPU 编码失败降级 CPU 后，本次运行剩余视频直接走 CPU，不再每条都先试一遍 GPU 再失败",
-    ]),
-    ("V14.0.2", "2026-12-19", [
-        "FFmpeg 组件下载新增国内镜像（优先）：ffmpeg 取自清华 PyPI 的 imageio-ffmpeg（9.0.2），ffprobe 取自 npmmirror 的 @ffprobe-installer（5.1.0），两个文件下载后按写死的 sha256 校验；原来的 BtbN / GyanD / gyan.dev 源（含 gh-proxy 镜像线路）保留做后备，照样一起测速",
-        "下载测速结果、每次尝试成败都写进程序日志，下载慢/失败时能看出是哪条线路慢了",
-        "修复有显卡的机器偶尔会被钉在 CPU 编码的问题：编码器缓存为 cpu 时只要 ffmpeg 在就重新扫描，检测异常不再写死 cpu 缓存；GPU 编码失败降级时把报错原文记进日志",
-    ]),
-    ("V14.0.1", "2026-12-19", [
-        "FFmpeg / ffprobe 下载新增 gh-proxy 镜像线路：GitHub 上的两个源会自动多出一条「镜像地址 = gh-proxy.com/ + 原始地址」，和源站、直连 / 代理一起参与测速，哪个快走哪个",
-        "「检查更新」下载更新包同样先测镜像和源站的速度，再走最快的那条；下载失败或中途低于 150 KB/s 自动换下一条线路",
-    ]),
-    ("V14.0.0", "2026-12-18", [
-        "开源版：去掉本机的机器码授权与反调试代码，项目以 MIT 协议开源",
-        "打包方式改为目录式（解压即用），安装包从 138 MB 降到 20 MB 出头；不再把 ffmpeg / ffprobe 打进包里",
-        "首次启动检测 ffmpeg / ffprobe，缺少时在界面里显示下载进度条，自动下载并解压到程序目录（也可手动放入后重新检测）",
-        "「关于」弹窗新增「检查更新」：从 GitHub Releases 检查新版本、下载更新包并自动替换程序目录后重启（保留 ffmpeg 组件和用户数据）",
-        "清理界面与注释里残留的真实项目名称，统一替换为通用示例",
-        "下载 FFmpeg 前自动给各下载源测速（每个最多 2.5 秒），按速度自动选最快的源 / 线路（直连或代理）；改用系统自带 curl.exe 下载，失败自动换下一个",
-    ]),
-    ("V13.6.0", "2026-12-17", [
-        "素材目录里每个文件夹直接显示里面有多少个视频文件",
-        "拼接预览只在调整拼接方式或生成数量时刷新；改命名、输出目录、编码等设置不再重排预览",
-        "点「开始生成」直接用当前预览里的组合出片，不会再重算或瞬间换一批预览",
-        "修复未勾选「仅限开头素材在开头」时段数模式仍全部以开头素材打头、首段权重和勾选时一样的问题：现在未勾选只有 45% 概率优先开头，其余按常规权重随机挑首段",
-        "命名规则里的示例改成不含真实项目信息的通用示例",
-    ]),
-    ("V13.5.0", "2026-12-15", [
-        "修复显卡编码失败时整批判失败：现在会自动换 CPU 重新出片（部分机器之前会全部生成失败）",
-        "启动就检查 ffmpeg / ffprobe，缺组件直接提示，不再等到点生成才报错",
-        "修复「看到的预览」和「真正出的片」可能是两批的问题：改完设置马上点开始，出的也是当前预览里排好的那批",
-        "主界面和文案中心的亮色 / 暗色现在实时同步，另一边切了这边马上跟着变，不用重开窗口",
-        "改输出目录 / 分辨率不再把预览判成过期、无谓重排；只改项目名或命名方式时只刷新文件名，组合不变",
-        "配置没存上会弹一次提醒并写进日志，不再悄悄回退到旧设置",
-        "清理旧代码：删掉没人用的历史读取函数和调试输出，拖拽试验文件归档，打包脚本的版本号集中管理",
-    ]),
-    ("V13.4.0", "2026-12-14", [
-        "亮色皮肤不再刺眼：底色改成灰蓝，所有分区边框加粗并加投影；暗色皮肤同步加强分区边界，卡片和文字不再糊在一片底色里",
-        "AI 文案中心新增「换品仿写」按钮：保留原文案的结构与主体内容，只替换产品名 / 配料 / 卖点 / 机制（从历史「只替换产品」工作流程提炼成内置模板）",
-        "内置提示词按最新文案经验重写：拆解、仿写、自由创作、产品事实版全部更新；新增「换品复刻」「去 AI 味润色」两个内置模板",
-        "把本机去 AI 味 skill 的规则提炼成通用口播约束，注入所有创作提示词；文案卡片「⋯」菜单里可直接对任意文案做去 AI 味润色",
-        "AI 创作页增加「创作模板」下拉，换品复刻 / 去 AI 味润色可留空需求直接跑，生成记录会记下所用模板",
-        "合规红线补一条：不编造配料、赠品、价格、包装形态、产地、认证，资料里没写的宁可不提",
-    ]),
-    ("V13.3.0", "2026-12-14", [
-        "界面重做（拼片流水线方向）：左侧放设置，右侧「本次拼接预览」把每条成片的每一段素材画成小色块，开头素材高亮；生成时对应行实时变成生成中 / 已完成 / 失败",
-        "点「开始生成」会按预览里排好的方案出片，预览看到的就是真正会生成的那几条；改设置或点「重新预览」会重新排",
-        "新增亮色皮肤，顶栏可一键切换（主界面和文案中心共用同一套配色，切换后两边同步）",
-        "修复清空素材目录后「素材统计」不归零、仍显示旧数据的问题",
-        "文案中心优化：侧栏整理、小提示改成右上角轻提示、文案卡片常用按钮常显其余收进「…」菜单、筛选折叠、金句库改成两列并支持批量操作、生成记录详情拆成三段、AI 创作的开始按钮固定在底部、补上空状态提示",
-        "悬浮说明改成深色高对比提示框（亮色皮肤下不再和背景糊在一起），并加强亮色模式下按钮悬浮时的底色和边框反馈",
-        "修复生成记录过多时左侧列表被压成细线、产品资料等页面输入框被压扁的问题；补充多分辨率布局检查",
-        "「还没有添加素材目录」的提示改成「点下面的按钮添加」",
-        "说明文字统一到 12px，全界面主按钮只保留「开始生成」一个",
-        "更新日志补齐以往版本（V12.6.1 及更早）",
-    ]),
-    ("V13.2.0", "2026-12-14", [
-        "AI 文案中心整体换成网页界面（9 个页面：文案库 / AI 创作 / AI 入库 / Prompt / 产品资料 / 合规词库 / 金句库 / 生成记录 / AI 设置）",
-        "文案中心的按钮和选项加了悬浮说明，鼠标停上去能看到这是干什么的（文案库 / AI 创作 / AI 入库 / AI 设置）",
-        "主界面支持把文件夹或视频文件直接拖进窗口，松手就加到素材目录",
-        "历史记录弹窗改成两个页签：汇总（总生成量、段数分布、项目分布、拼接与编码模式）和单条记录（最近 300 条明细）",
-        "拼接模式新增「仅限开头素材在开头」：段数模式 / 时长模式下每条成片的第一段必须是「开头」类型素材，没有可用的开头素材就不生成（公式化用不到，自动置灰）",
-        "自定义公式的段落类型补上「普通」，和素材识别出来的类型对齐",
-        "修复文案库「只看收藏」复选框被拉成一条的问题",
-        "旧版 Tk 文案中心保留为回退：V13.exe --copywriting-legacy",
-    ]),
-    ("V13.1.0", "2026-12-14", [
-        "所有选项和字段加上悬浮说明：鼠标停在上面会弹出这个选项具体是什么、怎么用",
-        "补齐旧版主界面功能：自定义公式编辑、查看公式说明、素材明细、清理失效路径、开始前生成确认、清空历史、日志展开/收起",
-        "恢复 AI 文案中心入口（旧版界面，单独窗口打开）",
-        "素材目录里失效路径会标出来，可一键清理（只移出列表不动文件）",
-    ]),
-    ("V13.0.0", "2026-12-14", [
-        "界面整体换成网页（WebView2 内嵌），保留 V12.7 的全部业务逻辑",
-        "主界面：素材目录、拼接模式、输出设置、素材统计、生成进度全部重做",
-        "新增：更新日志 / 关于 / 历史记录 弹窗",
-    ]),
-    ("V12.7.0", "2026-12-14", [
-        "新增「智能命名」模式：成片名 = 项目名-素材内容，内容自动从素材原名提取",
-        "智能命名可选择在名字里带素材类型（默认不勾）",
-        "智能命名自动处理重名，不覆盖已有成片（重名补 _2/_3）",
-        "段数模式：首段优先使用「还能用」的开头素材，用完自动退回随机",
-        "修复段数模式 1 段时首段被促销素材顶掉的问题",
-        "新增「更新日志」弹窗",
-    ]),
-    ("V12.6.1", "2026-10-18", [
-        "修复时长模式设 40~50 秒却产出 2 分多钟的问题：现在只从「加进去不超上限」的素材里挑，凑不进区间的整条丢弃，并在生成不足时说明原因",
-        "时长模式凑不进区间时，区分「素材比上限还长」和「素材太短凑不满」给建议",
-        "产品下拉只保留产品资料里的标准名，别名不再单独占一项",
-    ]),
-    ("V12.6.0", "2026-10-13", [
-        "新增「产品资料」页：维护产品事实与别名，生成文案时自动带入",
-        "AI 创作页新增「本期机制」（价格 / 赠品 / 活动），可一键带出上一期",
-        "Prompt 模板接入产品事实与本期机制变量",
-    ]),
-    ("V12.5.0", "2026-08-29", [
-        "新增 AI 文案中心：文案库 / AI 创作 / AI 入库 / Prompt / 产品资料 / 合规词库 / 金句库 / 生成记录 / AI 设置",
-        "文案支持收藏、查重、仿写强度、违规词规避、金句提取",
-        "AI 入库自动纠正错别字，重复文案拦截",
-        "素材来源支持拖放和单个视频文件；打开文案中心提速（11 秒 → 0.5 秒）",
-    ]),
-    ("V12.3.0", "2026-08-05", [
-        "新增命名规则：默认（日期-作者-项目名）/ 完整命名（项目名_序号）",
-        "段数模式新增「类型限制」：同一条里每种素材类型最多出现一次",
-        "素材类型识别增强：文件夹名也参与类型判断",
-    ]),
-    ("V12.1 及更早", "—", [
-        "多文件夹素材库，可添加多个素材来源",
-        "三种拼接方式：时长模式 / 段数模式 / 公式化（公式 A 经典、公式 B 明星背书）",
-        "素材权重：按类型、文件名、时间、星期加权挑选",
-        "输出设置：编码速度（智能 / 极速 / 稳定）、分辨率、帧率、去重增强（随机变速 / 随机裁切 / BGM 干扰）",
-        "历史记录与组合去重：生成过的组合、近似组合不再重复出片",
-        "（更早版本只保留概要，V12.3 起为逐版本记录）",
-    ]),
-]
 
 
 # =========================================================
@@ -215,20 +52,20 @@ def _emit(kind, data=None):
 def _flush_loop():
     while True:
         time.sleep(0.06)
+        if _window is None or not _ready.is_set():
+            continue
         with _q_lock:
             if not _q:
                 continue
             batch = _q[:]
             _q.clear()
-        if _window is None or not _ready.is_set():
-            continue
         try:
-            payload = json.dumps(batch, ensure_ascii=False, default=str)
+            payload = json.dumps(batch, ensure_ascii=True, default=str)
             _window.evaluate_js(
                 "window.__onEvents && window.__onEvents(%s)" % payload
             )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.log_error("[webui] 推送事件到前端失败：%s" % e)
 
 
 def _install_bridge():
@@ -251,23 +88,25 @@ def _install_bridge():
     core.ui_info = _dialog("info")
 
     core.call_in_main = lambda fn: fn() if callable(fn) else None
-    core._reset_progress_detail = lambda: None
+    core._reset_progress_detail = lambda: _emit("progress_detail", None)
 
 
 # =========================================================
 # 素材 / 预估（与 run() 里的算法保持一致）
 # =========================================================
 
-def _mk_mats(files, probe):
+def _mk_mats(files, probe, roots=None):
+    if roots is not None:
+        core.input_dirs[:] = list(roots)
     try:
         newest = max((os.path.getmtime(f) for f in files if os.path.exists(f)), default=0)
     except Exception:
         newest = 0
     mats = []
     for f, info in zip(files, probe):
-        if info is None:
+        if info is None or info.get("dur", 0) <= 0 or info.get("width", 0) <= 0:
             continue
-        t = core.detect_type(f)
+        t = core.detect_type(f, roots=roots)
         w = max(1, core.get_weight(t) + core.get_name_bonus(f)
                 + core.get_time_bonus(f, newest) + core.get_week_bonus(f))
         mats.append({
@@ -299,7 +138,14 @@ def _estimate(mats, cfg):
     elif mode == "seg":
         avg_segments = int(cfg.get("seg", 4) or 4)
     else:
-        avg_segments = 5
+        lo = float(cfg.get("min", 120) or 120)
+        hi = float(cfg.get("max", 200) or 200)
+        if hi < lo:
+            lo, hi = hi, lo
+        durs = [m["dur"] for m in (mats or []) if m.get("dur", 0) > 0 and (hi <= 0 or m["dur"] <= hi)]
+        avg_dur = (sum(durs) / len(durs)) if durs else 15.0
+        target_mid = (lo + hi) / 2.0
+        avg_segments = max(1.0, min(30.0, target_mid / max(1.0, avg_dur)))
 
     dmu = core.calculate_dynamic_max_use(
         int(cfg.get("count", 4) or 4), avg_segments, mats, hist, formula=formula)
@@ -309,6 +155,7 @@ def _estimate(mats, cfg):
         "min": int(cfg.get("min", 120) or 120),
         "max": int(cfg.get("max", 200) or 200),
         "formula_type": cfg.get("formula_type", "A"),
+        "opener_only": bool(cfg.get("opener_only", False)),
     }
     est = core.estimate_capacity(mats, est_cfg, dmu)
     health, desc = core.get_health_text(dmu)
@@ -322,14 +169,19 @@ def _estimate(mats, cfg):
 class Api:
     def __init__(self):
         c = core.cfg or {}
+        self._lock = threading.RLock()
         self.dirs = list(c.get("input_dirs", []) or [])
+        core.input_dirs[:] = list(self.dirs)
         self._last_mats = []      # 最近一次扫描的素材明细（给「查看详情」用）
         self._mats = None         # 最近一次扫描的完整 mats（拼接预览复用，避免重复扫描）
         self._mats_dirs = None
         self._preview = None      # 最近一次预览结果 {sig, combos, stats}
+        self._scan_token = 0
         self._pending_update = None
         self._update_running = False
+        self._update_cancel = threading.Event()
         self._tools_ready_emitted = False
+        self._theme_cache = (0.0, c.get("theme", "dark") if c.get("theme") in ("dark", "light") else "dark")
 
     # 只放真正影响组合排布的字段；分辨率、输出目录这些只影响渲染和文件名，改了不必重排
     _SIG_KEYS = ("count", "mode", "min", "max", "seg",
@@ -358,12 +210,17 @@ class Api:
         return True
 
     def get_theme(self):
-        """实时读磁盘上的主题，给两个窗口低频同步用"""
+        """按 config.json mtime 缓存读取主题，避免空闲轮询反复读盘解析 JSON"""
         try:
+            mt = os.path.getmtime(core.config_file) if os.path.exists(core.config_file) else 0.0
+            if mt == self._theme_cache[0]:
+                return self._theme_cache[1]
             t = (core._load_config() or {}).get("theme", "dark")
-            return t if t in ("dark", "light") else "dark"
+            t = t if t in ("dark", "light") else "dark"
+            self._theme_cache = (mt, t)
+            return t
         except Exception:
-            return "dark"
+            return self._theme_cache[1]
 
     # ---------- 初始状态 ----------
 
@@ -547,10 +404,11 @@ class Api:
                 _emit("analyze_done", {"empty": True, "total_files": 0})
                 return
 
-            probe = core.scan_materials_parallel(files)
-            mats = _mk_mats(files, probe)
-            self._mats = mats
-            self._mats_dirs = list(dirs)
+            probe = core.scan_materials_parallel(files, with_hash=True)
+            mats = _mk_mats(files, probe, roots=dirs)
+            with self._lock:
+                self._mats = mats
+                self._mats_dirs = list(dirs)
 
             type_count = {}
             total_bytes = 0
@@ -562,18 +420,26 @@ class Api:
             for m in mats:
                 type_count[m["type"]] = type_count.get(m["type"], 0) + 1
 
-            all_types = [k for k in core._TYPE_CN if k != "normal"]
-            missing = [core._TYPE_CN[k] for k in all_types if type_count.get(k, 0) <= 0]
+            # 缺失类型按当前模式/激活公式动态计算，避免公式 A 齐备时误报缺 2 类
+            req_formula = core._active_formula(cfg)
+            if req_formula:
+                req_types = list(dict.fromkeys(req_formula))
+            elif cfg.get("opener_only", False) and cfg.get("mode") in ("seg", "time"):
+                req_types = ["opener"]
+            else:
+                req_types = []
+            missing = [core._TYPE_CN.get(k, k) for k in req_types if type_count.get(k, 0) <= 0]
 
             est, dmu, health, desc = _estimate(mats, cfg)
 
-            self._last_mats = [{
-                "name": m["name"],
-                "type": core._TYPE_CN.get(m["type"], m["type"]),
-                "dur": round(m["dur"], 1),
-                "weight": m["weight"],
-                "path": m["path"],
-            } for m in mats]
+            with self._lock:
+                self._last_mats = [{
+                    "name": m["name"],
+                    "type": core._TYPE_CN.get(m["type"], m["type"]),
+                    "dur": round(m["dur"], 1),
+                    "weight": m["weight"],
+                    "path": m["path"],
+                } for m in mats]
 
             _emit("analyze_done", {
                 "empty": False,
@@ -603,14 +469,14 @@ class Api:
                 self._preview = None
                 return {"empty": True, "combos": [], "total": 0, "hint": "还没有素材目录"}
 
-            mats = None
-            if self._mats is not None and self._mats_dirs == list(dirs):
-                mats = self._mats
-            else:
+            with self._lock:
+                mats = self._mats if (self._mats is not None and self._mats_dirs == list(dirs)) else None
+            if mats is None:
                 files = core.scan_files_with_cache(dirs)
-                mats = _mk_mats(files, core.scan_materials_parallel(files)) if files else []
-                self._mats = mats
-                self._mats_dirs = list(dirs)
+                mats = _mk_mats(files, core.scan_materials_parallel(files, with_hash=True), roots=dirs) if files else []
+                with self._lock:
+                    self._mats = mats
+                    self._mats_dirs = list(dirs)
 
             if not mats:
                 self._preview = None
@@ -709,35 +575,38 @@ class Api:
 
     def start(self, cfg, dirs):
         global _running
-        if _running:
-            _emit("dialog", {"level": "warning", "title": "提示",
-                             "msg": "正在生成中，请等待完成后再点击"})
-            return False
-        if not dirs:
-            _emit("dialog", {"level": "error", "title": "错误",
-                             "msg": "请至少添加一个素材目录或视频文件"})
-            return False
-        if not str(cfg.get("output", "")).strip():
-            _emit("dialog", {"level": "error", "title": "错误",
-                             "msg": "请先选择输出目录"})
-            return False
-        if cfg.get("mode") == "formula" and cfg.get("formula_type") == "CUSTOM":
-            if isinstance(cfg.get("custom_formula"), list):
-                core.FORMULA_CUSTOM[:] = [str(x) for x in cfg["custom_formula"] if x]
-            if not core.FORMULA_CUSTOM:
-                _emit("dialog", {"level": "error", "title": "错误",
-                                 "msg": "自定义公式还没有添加结构段，请先添加至少一段"})
+        with _run_lock:
+            if _running:
+                _emit("dialog", {"level": "warning", "title": "提示",
+                                 "msg": "正在生成中，请等待完成后再点击"})
                 return False
-        # V13.6：开始生成直接使用「本次拼接预览」里当前显示的组合，
-        # 不再在这里重排或偷偷刷新预览
-        pre = self._preview
-        if not pre or not pre.get("combos"):
-            _emit("dialog", {"level": "error", "title": "提示",
-                             "msg": "当前没有可用的拼接预览，请先添加素材或调整拼接方式后再开始"})
-            return False
-        _running = True
-        _stop_event.clear()
-        self._preview = None
+            if self._update_running or deps.get_state().get("running"):
+                _emit("dialog", {"level": "warning", "title": "提示",
+                                 "msg": "当前正在下载组件或更新程序，请完成后再开始生成"})
+                return False
+            if not dirs:
+                _emit("dialog", {"level": "error", "title": "错误",
+                                 "msg": "请至少添加一个素材目录或视频文件"})
+                return False
+            if not str(cfg.get("output", "")).strip():
+                _emit("dialog", {"level": "error", "title": "错误",
+                                 "msg": "请先选择输出目录"})
+                return False
+            if cfg.get("mode") == "formula" and cfg.get("formula_type") == "CUSTOM":
+                if isinstance(cfg.get("custom_formula"), list):
+                    core.FORMULA_CUSTOM[:] = [str(x) for x in cfg["custom_formula"] if x]
+                if not core.FORMULA_CUSTOM:
+                    _emit("dialog", {"level": "error", "title": "错误",
+                                     "msg": "自定义公式还没有添加结构段，请先添加至少一段"})
+                    return False
+            pre = self._preview
+            if not pre or not pre.get("combos"):
+                _emit("dialog", {"level": "error", "title": "提示",
+                                 "msg": "当前没有可用的拼接预览，请先添加素材或调整拼接方式后再开始"})
+                return False
+            _running = True
+            _stop_event.clear()
+            self._preview = None
         threading.Thread(target=self._run_worker,
                          args=(dict(cfg), list(dirs), pre), daemon=True).start()
         return True
@@ -770,17 +639,27 @@ class Api:
                 "profile_id": str(cfg.get("profile_id", "") or ""),
             }
 
-            files = core.scan_files_with_cache(dirs)
-            probe = core.scan_materials_parallel(files)
-            work["_prescan_files"] = files
-            work["_prescan_probe"] = probe
+            with self._lock:
+                cached_mats = self._mats if (self._mats is not None and self._mats_dirs == list(dirs)) else None
 
-            mats = _mk_mats(files, probe)
-            est, dmu, health, desc = _estimate(mats, work)
-            work["max_use"] = dmu
+            if cached_mats is not None and precomputed:
+                mats = cached_mats
+                work["_prescan_files"] = [m["path"] for m in mats]
+                work["_prescan_probe"] = [core.probe_file(m["path"]) for m in mats]
+                est, dmu, health, desc = _estimate(mats, work)
+                work["max_use"] = dmu
+                _emit("log", f"[预检] 复用缓存素材 {len(mats)} 个 / 复用上限 {dmu} / 预估 {est} 条")
+            else:
+                files = core.scan_files_with_cache(dirs)
+                probe = core.scan_materials_parallel(files, with_hash=True)
+                work["_prescan_files"] = files
+                work["_prescan_probe"] = probe
 
-            _emit("log", f"[预检] 文件 {len(files)} 个 / 有效 {len(mats)} 个 / "
-                         f"复用上限 {dmu} / 预估 {est} 条")
+                mats = _mk_mats(files, probe, roots=dirs)
+                est, dmu, health, desc = _estimate(mats, work)
+                work["max_use"] = dmu
+                _emit("log", f"[预检] 文件 {len(files)} 个 / 有效 {len(mats)} 个 / "
+                             f"复用上限 {dmu} / 预估 {est} 条")
 
             core.run(work, stop_event=_stop_event, precomputed=precomputed)
         except Exception:
@@ -788,16 +667,18 @@ class Api:
             _emit("dialog", {"level": "error", "title": "错误",
                              "msg": "生成过程出错，详情看日志"})
         finally:
-            _running = False
+            with _run_lock:
+                _running = False
             _emit("done", None)
 
     def stop(self):
         _stop_event.set()
         _emit("log", "收到停止指令…")
         try:
-            proc = getattr(core, "_current_ffmpeg_proc", None)
-            if proc is not None and proc.poll() is None:
-                proc.kill()
+            with core._FFMPEG_PROC_LOCK:
+                proc = getattr(core, "_current_ffmpeg_proc", None)
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
         except Exception:
             pass
         return True
@@ -1150,6 +1031,11 @@ class Api:
         }
 
     def download_tools(self):
+        with _run_lock:
+            if _running:
+                return {"ok": False, "message": "正在生成视频，请先停止生成再下载组件", "state": deps.get_state()}
+            if self._update_running:
+                return {"ok": False, "message": "正在更新程序，请稍候", "state": deps.get_state()}
         target = os.path.dirname(core.resource_path("ffmpeg.exe"))
         self._tools_ready_emitted = False
 
@@ -1166,9 +1052,15 @@ class Api:
         ok = deps.start_download(target, _on_change)
         return {"ok": ok, "state": deps.get_state()}
 
+    def cancel_download_tools(self):
+        return deps.cancel_download()
+
     def import_local_tools(self):
         """用本机已有的 ffmpeg.exe / ffprobe.exe（例如旧版 V13/V12 程序目录里自带的）：
         选文件夹 → 先对那份 ffmpeg 试编 nvenc → 能跑才复制到程序目录（覆盖）→ 重新检测编码器。"""
+        with _run_lock:
+            if _running or self._update_running:
+                return {"ok": False, "message": "正在生成视频或更新程序，请先停止后再导入组件"}
         try:
             r = _window.create_file_dialog(webview.FileDialog.FOLDER) or []
         except Exception as e:
@@ -1211,7 +1103,7 @@ class Api:
         try:
             p = subprocess.run([os.path.join(target, "ffmpeg.exe"), "-hide_banner", "-version"],
                                capture_output=True, timeout=20, creationflags=deps._no_window(),
-                               env=deps._clean_env())
+                               env=net_utils.clean_env())
             lines = ((p.stdout or b"") + (p.stderr or b"")).decode("utf-8", "replace").splitlines()
             ver = lines[0].strip() if lines else ""
         except Exception:
@@ -1263,25 +1155,31 @@ class Api:
             return False
 
     def check_update(self):
-        res = updater.check_update(core.APP_VERSION)
+        res = updater.check_update(core.APP_VERSION, force=True)
         if isinstance(res, dict):
             res["can_self_update"] = bool(self._install_exe_path())
         self._pending_update = res if (res.get("ok") and res.get("has_update") and res.get("asset")) else None
         return res
 
+    def ignore_update(self, tag):
+        updater.ignore_version(tag)
+        return True
+
     def check_update_silent(self):
-        """启动后在后台静默检查新版本：有更新就推 update_available 事件，由前端弹出
-        「发现新版本（立即更新 / 暂不更新）」；没更新 / 检查失败都不打扰。"""
+        """启动后在后台静默检查新版本（遵守 12h 冷却与 ETag 缓存，尊重跳过版本）"""
         if os.environ.get("FISSION_SKIP_AUTO_UPDATE"):
             return {"ok": False, "skipped": True}
 
         def _work():
             try:
-                res = updater.check_update(core.APP_VERSION)
+                res = updater.check_update(core.APP_VERSION, force=False)
                 if not (isinstance(res, dict) and res.get("ok") and res.get("has_update")):
                     logger.log_info("[更新] 启动自动检查：%s" % (
                         ("已是最新版本（%s）" % res.get("current")) if isinstance(res, dict) and res.get("ok")
                         else (res or {}).get("message", "检查失败")))
+                    return
+                if res.get("ignored"):
+                    logger.log_info("[更新] 启动自动检查：版本 %s 已被用户跳过" % res.get("latest"))
                     return
                 res["can_self_update"] = bool(self._install_exe_path())
                 if res.get("asset"):
@@ -1311,17 +1209,34 @@ class Api:
         return ""
 
     def start_update(self):
-        if self._update_running:
-            return {"ok": False, "message": "更新正在进行中"}
-        info = self._pending_update
-        if not info or not info.get("asset"):
-            return {"ok": False, "message": "没有可用的更新包，请先点「检查更新」"}
-        exe_path = self._install_exe_path()
-        if not exe_path:
-            return {"ok": False, "message": "源码方式运行不支持自动更新，请使用打包后的程序"}
-        self._update_running = True
+        with _run_lock:
+            if _running:
+                return {"ok": False, "message": "正在生成视频，请先停止生成后再更新"}
+            if deps.get_state().get("running"):
+                return {"ok": False, "message": "正在下载 FFmpeg 组件，请完成后再更新"}
+            if self._update_running:
+                return {"ok": False, "message": "更新正在进行中"}
+            info = self._pending_update
+            if not info or not info.get("asset"):
+                return {"ok": False, "message": "没有可用的更新包，请先点「检查更新」"}
+            exe_path = self._install_exe_path()
+            if not exe_path:
+                return {"ok": False, "message": "源码方式运行不支持自动更新，请使用打包后的程序"}
+            dst_root = os.path.dirname(exe_path)
+            ok_w, err_w = net_utils.check_dir_writable(dst_root)
+            if not ok_w:
+                return {
+                    "ok": False,
+                    "message": "程序目录不可写（请勿将软件放在 C:\\Program Files 等只读目录，或手动下载覆盖）：%s" % err_w,
+                }
+            self._update_running = True
+            self._update_cancel.clear()
         threading.Thread(target=self._update_worker, args=(info, exe_path), daemon=True).start()
         return {"ok": True}
+
+    def cancel_update(self):
+        self._update_cancel.set()
+        return True
 
     def _update_worker(self, info, exe_path):
         work = None
@@ -1333,7 +1248,10 @@ class Api:
                 "total": int(asset.get("size") or 0), "message": "正在下载更新包…",
             })
             zip_path, _sha = updater.download_asset(
-                asset, work, on_progress=lambda st: _emit("update_progress", st))
+                asset, work,
+                on_progress=lambda st: _emit("update_progress", st),
+                cancel_event=self._update_cancel,
+            )
             _emit("update_progress", {
                 "phase": "extracting", "percent": 100.0, "message": "下载完成，正在解压更新包…",
             })
@@ -1351,8 +1269,25 @@ class Api:
             })
             updater.launch_applier(src_root, dst_root, exe_name, os.getpid(), work)
             _emit("update_ready", {"version": info.get("latest") or ""})
-            time.sleep(1.5)
+            time.sleep(1.2)
+            # 先优雅关闭文案中心子进程与主窗口，释放文件句柄
+            try:
+                if _cw_proc is not None and _cw_proc.poll() is None:
+                    _cw_proc.terminate()
+            except Exception:
+                pass
+            try:
+                if _window is not None:
+                    _window.destroy()
+            except Exception:
+                pass
+            time.sleep(0.5)
             os._exit(0)
+        except net_utils.DownloadCancelled:
+            self._update_running = False
+            _emit("update_progress", {
+                "phase": "error", "message": "已取消更新下载", "error": "已取消更新下载",
+            })
         except Exception as e:
             self._update_running = False
             _emit("update_progress", {
@@ -1371,6 +1306,12 @@ def run():
     api = Api()
     logger.log_info("[启动] Api 创建完成")
     _install_bridge()
+    # 新版本正常启动后后台静默清理上次更新留下的 *_old / *_staging 目录
+    threading.Thread(
+        target=updater.cleanup_old_backups,
+        args=(os.path.dirname(core.resource_path("ffmpeg.exe")),),
+        daemon=True,
+    ).start()
     # 开源版：ffmpeg / ffprobe 不再随包分发，缺失时由前端显示下载遮罩
     # （见 Api.get_tools_status / download_tools），这里不再阻塞退出
 

@@ -153,14 +153,16 @@ async function toggleTheme() {
   toast(THEME === 'light' ? '已切换为亮色皮肤' : '已切换为暗色皮肤');
 }
 
-// 两个窗口共用 config.json，低频读一下，另一边换了皮肤就跟着换
+// 两个窗口共用 config.json：切回窗口焦点时立即同步，后台低频兜底（后端按 mtime 缓存，不反复读盘）
 function startThemeSync() {
-  setInterval(async () => {
+  const sync = async () => {
     try {
       const t = await W().get_theme();
       if (t && t !== THEME) applyTheme(t);
     } catch (e) {}
-  }, 800);
+  };
+  window.addEventListener('focus', sync);
+  setInterval(sync, 4000);
 }
 
 /* ---------------- 悬浮说明 ---------------- */
@@ -711,7 +713,7 @@ function renderAnalyze(d) {
   $('stat-size').textContent = fmtSize(d.size);
 
   const hText = String(d.health || '');
-  const hCls = /危险|极低|不足/.test(hText) ? 'health-bad' : (/警告|偏低|注意/.test(hText) ? 'health-warn' : 'health-ok');
+  const hCls = /危险|极低|不足/.test(hText) ? 'health-bad' : (/一般|警告|偏低|注意/.test(hText) ? 'health-warn' : 'health-ok');
   $('est-line').innerHTML =
     `预估可生成 <strong>${d.est}</strong> 条 · 单素材复用上限 <strong>${d.max_use}</strong>` +
     (hText ? ` · <span class="health-pill ${hCls}">${esc(hText)}</span><span class="health-desc">${esc(d.health_desc || '')}</span>` : '');
@@ -759,8 +761,11 @@ async function openMatDetail() {
     if (ia !== ib) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     return String(a.name).localeCompare(String(b.name));
   });
-  let html = '<div class="mat-detail" tabindex="0" role="region" aria-label="素材明细表"><table><caption class="visually-hidden">素材明细表</caption><thead><tr><th scope="col">素材名称</th><th scope="col">类型</th><th scope="col" class="num">时长</th><th scope="col" class="num">权重</th></tr></thead><tbody>';
-  for (const r of rows) {
+  const LIMIT = 500;
+  const shown = rows.slice(0, LIMIT);
+  const note = rows.length > LIMIT ? `<div class="hint" style="margin-bottom:6px">共 ${rows.length} 条素材，仅展示前 ${LIMIT} 条以保持流畅</div>` : '';
+  let html = note + '<div class="mat-detail" tabindex="0" role="region" aria-label="素材明细表"><table><caption class="visually-hidden">素材明细表</caption><thead><tr><th scope="col">素材名称</th><th scope="col">类型</th><th scope="col" class="num">时长</th><th scope="col" class="num">权重</th></tr></thead><tbody>';
+  for (const r of shown) {
     html += `<tr>
       <td class="nm" title="${esc(r.path || '')}">${esc(r.name)}</td>
       <td><span class="tp-pill">${esc(r.type)}</span></td>
@@ -795,19 +800,36 @@ async function requestPreview() {
   ITEM_STATE = {};
   $('pg-done').textContent = '0';
   $('foot-done').textContent = '0';
+  // 同步最新的预估与复用上限到统计栏，避免与确认框/预览脱节
+  if (PREVIEW && !PREVIEW.error && !PREVIEW.empty && typeof PREVIEW.est === 'number') {
+    if (ANALYZE) {
+      ANALYZE.est = PREVIEW.est;
+      ANALYZE.max_use = PREVIEW.max_use;
+      ANALYZE.health = PREVIEW.health;
+      ANALYZE.health_desc = PREVIEW.health_desc;
+    }
+    const hText = String(PREVIEW.health || '');
+    const hCls = /危险|极低|不足/.test(hText) ? 'health-bad' : (/一般|警告|偏低|注意/.test(hText) ? 'health-warn' : 'health-ok');
+    $('est-line').innerHTML =
+      `预估可生成 <strong>${PREVIEW.est}</strong> 条 · 单素材复用上限 <strong>${PREVIEW.max_use}</strong>` +
+      (hText ? ` · <span class="health-pill ${hCls}">${esc(hText)}</span><span class="health-desc">${esc(PREVIEW.health_desc || '')}</span>` : '');
+  }
   renderStrip();
 }
 
 function previewReason(p) {
   const st = (p && p.stats) || {};
-  if (st.opener) return '勾了「仅限开头素材在开头」，但没有可用的「开头」类型素材，或开头素材已经用满复用上限';
-  if (st.duration) return '时长凑不进设置的区间（素材太长或太短）';
-  if (st.history) return '和以前生成过的组合重复了（可在「历史记录」里清空历史）';
-  if (st.hist_similar || st.similar) return '组合相似度过高，素材种类还不够多';
-  if (st.overuse) return '素材复用次数到上限了，补充同类素材';
-  if (st.exposure) return '单个素材曝光率过高，增加素材总量';
-  if (st.invalid) return '素材不足，凑不满每条段数';
-  if (st.duplicate) return '可选的组合重复了，补充素材';
+  const entries = [
+    ['opener', Number(st.opener || 0), '勾了「仅限开头素材在开头」，但没有可用的「开头」类型素材，或开头素材已经用满复用上限'],
+    ['duration', Number(st.duration || 0), '时长凑不进设置的区间（素材太长或太短）'],
+    ['history', Number(st.history || 0), '和以前生成过的组合重复了（可在「历史记录」里清空历史）'],
+    ['similar', Number(st.hist_similar || 0) + Number(st.similar || 0), '组合相似度过高，素材种类还不够多'],
+    ['overuse', Number(st.overuse || 0), '素材复用次数到上限了，补充同类素材'],
+    ['exposure', Number(st.exposure || 0), '单个素材曝光率过高，增加素材总量'],
+    ['invalid', Number(st.invalid || 0), '素材不足，凑不满每条段数或公式分类'],
+    ['duplicate', Number(st.duplicate || 0), '可选的组合重复了，补充素材'],
+  ].filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]);
+  if (entries.length) return entries[0][2];
   return '按当前设置排不出组合，试试增加素材或放宽条件';
 }
 
@@ -961,6 +983,14 @@ function setRunning(on) {
   $('btn-stop').disabled = !on;
   $('btn-preview').disabled = on;
   $('btn-scan').disabled = on;
+  // 生成期间锁定左栏配置，避免边生成边改配置引起竞态
+  const sidebar = document.querySelector('.sidebar');
+  if (sidebar) {
+    sidebar.querySelectorAll('input, select, button').forEach((el) => {
+      if (el.id === 'btn-start' || el.id === 'btn-stop') return;
+      el.disabled = on;
+    });
+  }
 }
 
 function setLogOpen(open) {
@@ -1032,7 +1062,7 @@ function buildRulePreview(cfg) {
     lines.push('', '素材库类型分布：');
     const tc = ANALYZE.type_count;
     Object.keys(tc).sort((a, b) => tc[b] - tc[a]).forEach((k) => {
-      lines.push(`    ${k}: ${tc[k]} 个`);
+      lines.push(`    ${esc(k)}: ${tc[k]} 个`);
     });
   }
   return lines.join('\n');
@@ -1553,12 +1583,18 @@ function showUpdateAvailable(r) {
       </div>
       <div id="upd-actions" class="dlg-actions">
         ${r.html_url ? '<button id="upd-open-release" class="ghost">打开发布页面</button>' : ''}
+        <button id="upd-skip" class="ghost">跳过此版本</button>
         <button id="upd-later" class="ghost">暂不更新</button>
         ${canUpd ? '<button id="btn-do-update" class="primary">立即更新</button>' : ''}
       </div>
     </div>`;
   openDialog(`发现新版本 ${r.latest || ''}`, html, 'info');
   $('upd-later').onclick = () => { closeDialog(); toast('已暂不更新，下次启动还会提醒'); };
+  if ($('upd-skip')) $('upd-skip').onclick = async () => {
+    try { await W().ignore_update(r.latest || ''); } catch (e) {}
+    closeDialog();
+    toast(`已跳过 ${r.latest || '该版本'}，后续新版本仍会提醒`);
+  };
   if ($('upd-open-release')) $('upd-open-release').onclick = () => W().open_external(r.html_url);
   if ($('btn-do-update')) $('btn-do-update').onclick = startUpdateDownload;
 }
@@ -1700,8 +1736,11 @@ async function recheckTools() {
 // 用本机已有的 FFmpeg（选旧版本程序目录）：后端先试编 nvenc，能用再复制覆盖
 async function importLocalTools() {
   if (TOOLS_BUSY) return false;
+  TOOLS_BUSY = true;
+  toast('正在检测本机 FFmpeg，请稍候…');
   let r = null;
   try { r = await W().import_local_tools(); } catch (e) { r = { ok: false, message: String(e) }; }
+  finally { TOOLS_BUSY = false; }
   if (!r || r.canceled) return false;
   if (r.ok) {
     const enc = r.encoder || 'cpu';
@@ -2325,8 +2364,9 @@ function bind() {
   });
   $('formula-type').onchange = () => { syncFormulaDesc(); onCfgChanged(); };
 
-  // 改完任意输入框：保存配置 + 延迟重算
+  // 改完任意输入框：保存配置 + 延迟重算（排除档案下拉框，未点套用不触发保存）
   document.querySelectorAll('input, select').forEach((el) => {
+    if (el.id === 'arch-select') return;
     el.addEventListener('change', onCfgChanged);
   });
   $('count').addEventListener('input', () => {

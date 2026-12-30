@@ -139,13 +139,15 @@ def _xor(data: bytes) -> bytes:
 # 对外接口
 # =========================================================
 
-def is_secure() -> bool:
-    """当前是否处于 DPAPI 安全模式。"""
+def is_secure(cipher: str = None) -> bool:
+    """是否处于 DPAPI 安全模式。传入已保存密文时，按实际存储前缀判断是否真正经过 DPAPI 加密。"""
+    if cipher:
+        return str(cipher).startswith(PREFIX_DPAPI)
     return _DPAPI_OK
 
 
 def protect(plain: str) -> str:
-    """加密字符串，返回带前缀的 base64 密文。失败时抛异常由调用方处理。"""
+    """加密字符串，返回带前缀的 base64 密文。DPAPI 异常时写告警日志后再降级。"""
     if not plain:
         return ""
     raw = str(plain).encode("utf-8")
@@ -153,8 +155,12 @@ def protect(plain: str) -> str:
     if _DPAPI_OK:
         try:
             return PREFIX_DPAPI + base64.b64encode(_dpapi_protect(raw)).decode("ascii")
-        except Exception:
-            pass
+        except Exception as e:
+            try:
+                import logger
+                logger.log_warning("[security] Windows DPAPI 加密失败，已降级为本地混淆存储：%s" % e)
+            except Exception:
+                pass
 
     return PREFIX_FALLBACK + base64.b64encode(_xor(raw)).decode("ascii")
 

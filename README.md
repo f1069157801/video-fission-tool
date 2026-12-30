@@ -5,7 +5,7 @@
 界面使用 WebView2（pywebview）+ 原生 HTML/CSS/JS，本地运行，数据全部保存在本机。
 
 - 开源协议：MIT（见 `LICENSE`）
-- 程序版本：`V14.2.0`
+- 程序版本：`V14.3.0`
 
 ---
 
@@ -74,8 +74,9 @@ build.bat
 完成后得到：
 - `build_out\` 下的程序目录（解压即用的全部文件，不含 ffmpeg / ffprobe，约 57 MB / 1000 个文件）
 - `release\xuyang-fission-tool-win64.zip`（约 20 MB 出头，GitHub Releases 附件用）
+- `release\latest.json`（含版本号、大小与 SHA256，随 zip 一并上传供客户端强制校验）
 
-脚本会打印 zip 的 SHA256。上传 Release 时把 zip 作为附件，tag 用版本号，例如 `v14.0.1`；同时把 `V13.py` 里 `core.APP_VERSION` 改成对应版本号再打包。
+脚本会打印 zip 的 SHA256。上传 Release 时把 `xuyang-fission-tool-win64.zip` 与 `latest.json` 一并作为附件，tag 用版本号，例如 `v14.3.0`；同时把 `core.py` 里 `APP_VERSION` 改成对应版本号再打包（或直接推送 `v*` 标签由 GitHub Actions 自动云端打包发布）。
 
 > 打包环境需要：Visual Studio Build Tools（C++ 工具链）、Windows SDK。`build.bat` 顶部的 Python / vcvars / SDK 路径可按本机情况修改。
 

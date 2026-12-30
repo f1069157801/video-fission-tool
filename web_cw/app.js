@@ -862,7 +862,7 @@ const Pages_generate = {
     bind('gen-use-ref', 'use_ref', true); bind('gen-ref-count', 'ref_count');
     bind('gen-product', 'product'); bind('gen-type', 'copy_type');
     bind('gen-mech', 'mechanism'); bind('gen-platform', 'platform');
-    bind('gen-count', 'count'); bind('gen-requirement', 'requirement');
+    bind('gen-count', 'count');
     $('gen-req').addEventListener('input', (e) => { g.requirement = e.target.value; });
     $('gen-deal').addEventListener('input', (e) => { g.deal = e.target.value; });
     bind('gen-compliance', 'compliance', true); bind('gen-golden', 'golden', true);

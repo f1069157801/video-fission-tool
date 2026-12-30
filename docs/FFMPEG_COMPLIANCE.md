@@ -6,8 +6,10 @@
 
 从 V14.0.0 起，本仓库与安装包**不再包含** `ffmpeg.exe`、`ffprobe.exe` 二进制文件：
 
-- 程序首次启动时会检测程序目录是否存在这两个文件，不存在时提示用户从第三方构建站下载：
-  - gyan.dev：<https://www.gyan.dev/ffmpeg/builds/>（默认使用 `essentials` 构建）
+- 程序首次启动时会检测程序目录是否存在这两个文件，不存在时提示用户从第三方构建站或公共镜像下载：
+  - 清华 PyPI `imageio-ffmpeg`（封装 gyan.dev essentials 构建）：<https://pypi.tuna.tsinghua.edu.cn/simple/imageio-ffmpeg/>
+  - npmmirror `@ffprobe-installer/win32-x64`：<https://registry.npmmirror.com/@ffprobe-installer/win32-x64>
+  - gyan.dev / GyanD GitHub Releases：<https://www.gyan.dev/ffmpeg/builds/> 、<https://github.com/GyanD/codexffmpeg/releases>
   - BtbN / GitHub Releases：<https://github.com/BtbN/FFmpeg-Builds/releases>
 - 下载得到的文件保存在用户自己的程序目录中，仅本机使用。
 - 本软件未对 FFmpeg 作任何修改，也未将 FFmpeg 代码以静态或动态链接方式并入本软件自身代码，仅通过独立进程调用。
@@ -27,7 +29,7 @@ FFmpeg 的 Windows 常见构建（gyan.dev 的 full / essentials、BtbN 的 gpl�
 2. 构建发布方页面（可查到对应版本的版本号与构建信息）：
    - <https://www.gyan.dev/ffmpeg/builds/>
    - <https://github.com/BtbN/FFmpeg-Builds/releases>
-3. 如上述渠道因网络等原因无法访问，可联系本项目维护者索取对应源代码副本（可在收到请求后 30 日内提供）。
+3. 如上述渠道因网络等原因无法访问，可通过本项目的 GitHub 仓库 Issue 联系维护者索取对应源代码副本（<https://github.com/f1069157801/video-fission-tool/issues>，收到请求后 30 日内提供）。
 
 > 说明：FFmpeg 的具体版本由用户下载时的构建站决定（例如 gyan.dev 的 `ffmpeg-release-essentials.zip` 会随上游更新）。若你对外重新分发包含 FFmpeg 二进制的打包文件，请自行附上对应版本的源代码获取方式与 GPLv3 全文，以履行 GPLv3 义务。
 

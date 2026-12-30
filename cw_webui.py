@@ -88,11 +88,13 @@ _window = None
 _ready = threading.Event()
 _q = []
 _q_lock = threading.Lock()
+_q_cond = threading.Condition(_q_lock)
 
 # 后端服务（进程级单例）
 db = None
 pm = None
 client = None
+_client_lock = threading.RLock()
 
 _last_results = []          # 最近一次 AI 创作的结果（一键替换 / 全部入库用）
 _busy = False
@@ -100,27 +102,33 @@ _busy_lock = threading.Lock()
 
 
 def _emit(kind, data=None):
-    with _q_lock:
+    with _q_cond:
         _q.append({"kind": kind, "data": data})
+        _q_cond.notify()
 
 
 def _flush_loop():
     while True:
-        time.sleep(0.06)
-        with _q_lock:
+        with _q_cond:
             if not _q:
+                _q_cond.wait(timeout=1.0)
+            if not _q:
+                continue
+            if _window is None or not _ready.is_set():
+                time.sleep(0.05)
                 continue
             batch = _q[:]
             _q.clear()
-        if _window is None or not _ready.is_set():
-            continue
         try:
-            payload = json.dumps(batch, ensure_ascii=False, default=str)
+            payload = json.dumps(batch, ensure_ascii=True, default=str)
             _window.evaluate_js(
                 "window.__cwEvents && window.__cwEvents(%s)" % payload
             )
-        except Exception:
-            pass
+        except Exception as e:
+            try:
+                core.log_error("[cw_webui] 推送事件到前端失败：%s" % e)
+            except Exception:
+                pass
 
 
 def _init_services():
@@ -147,14 +155,15 @@ def _reload_client():
         timeout = int(vals.get("ai.timeout") or DEFAULTS["ai.timeout"])
     except ValueError:
         timeout = 90
-    client.configure(
-        base_url=vals.get("ai.base_url") or DEFAULTS["ai.base_url"],
-        api_key=key,
-        model=vals.get("ai.model") or DEFAULTS["ai.model"],
-        temperature=temp,
-        max_tokens=maxt,
-        timeout=timeout,
-    )
+    with _client_lock:
+        client.configure(
+            base_url=vals.get("ai.base_url") or DEFAULTS["ai.base_url"],
+            api_key=key,
+            model=vals.get("ai.model") or DEFAULTS["ai.model"],
+            temperature=temp,
+            max_tokens=maxt,
+            timeout=timeout,
+        )
 
 
 # ---------------- 候选值（预设 + 库内已有 + 最近输入） ----------------
@@ -627,6 +636,7 @@ class CwApi:
             _remember_value(col, val)
 
         def task():
+            global _last_results
             try:
                 res = generate_copies(
                     client, pm, db,

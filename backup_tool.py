@@ -46,16 +46,18 @@ ITEM_DEFS = [
     ("prompts",     "Prompt 模板",                     "table", "prompts"),
     ("generations", "生成记录",                        "table", "generations"),
     ("golden",      "金句库",                          "table", "golden_phrases"),
+    ("products",    "产品资料",                        "table", "products"),
     ("settings",    "AI 设置 / 合规词库 / 最近输入",   "table", "settings"),
     ("config",      "主程序配置（素材目录、输出目录、公式参数）",
                     "file", "config.json"),
+    ("projects",    "项目档案",                        "file", "projects.json"),
     ("history",     "视频生成历史",                    "file", "history.json"),
     ("probe",       "素材探测缓存",                    "file", "probe_cache.json"),
     ("logs",        "运行日志",                        "dir",   "logs"),
 ]
 
 # copywriting.db 里全部业务表（与 copywriting/database.py 的 SCHEMA 对应）
-DB_TABLES = ["copies", "prompts", "generations", "golden_phrases", "settings"]
+DB_TABLES = ["copies", "prompts", "generations", "golden_phrases", "products", "settings"]
 
 # 表 → 统计展示名
 TABLE_LABELS = {
@@ -63,6 +65,7 @@ TABLE_LABELS = {
     "prompts": "Prompt 模板",
     "generations": "生成记录",
     "golden_phrases": "金句",
+    "products": "产品资料",
     "settings": "设置项",
 }
 
@@ -310,14 +313,14 @@ def _merge_tables(src_db, dst_db, tables):
             conn.close()
         return
 
-    conn = sqlite3.connect(dst_db)
+    conn = sqlite3.connect(dst_db, timeout=2.0)
     try:
         conn.execute("ATTACH DATABASE ? AS src", (src_db,))
         saved_key = None
         if "settings" in tables:
             try:
                 row = conn.execute(
-                    f"SELECT value FROM main.settings WHERE key='{API_KEY}'"
+                    "SELECT value FROM main.settings WHERE key=?", (API_KEY,)
                 ).fetchone()
                 if row and (row[0] or "").strip():
                     saved_key = row[0]
@@ -325,22 +328,29 @@ def _merge_tables(src_db, dst_db, tables):
                 saved_key = None
 
         for t in tables:
+            src_has = conn.execute(
+                "SELECT sql FROM src.sqlite_master "
+                "WHERE type='table' AND name=?", (t,)).fetchone()
+            if not src_has or not src_has[0]:
+                continue  # 备份里没有这张表（兼容旧版备份），跳过
             has = conn.execute(
                 "SELECT 1 FROM main.sqlite_master "
                 "WHERE type='table' AND name=?", (t,)).fetchone()
             if not has:
-                row = conn.execute(
-                    "SELECT sql FROM src.sqlite_master "
-                    "WHERE type='table' AND name=?", (t,)).fetchone()
-                if not row or not row[0]:
-                    continue  # 备份里也没这张表，跳过
-                conn.execute(row[0])
+                conn.execute(src_has[0])
+            # 按源表与目标表的公共列交集插入，兼容跨版本 Schema 变更
+            dst_cols = [r[1] for r in conn.execute(f"PRAGMA main.table_info({t})").fetchall()]
+            src_cols = {r[1] for r in conn.execute(f"PRAGMA src.table_info({t})").fetchall()}
+            common = [c for c in dst_cols if c in src_cols]
+            if not common:
+                continue
+            col_sql = ", ".join(f'"{c}"' for c in common)
             conn.execute(f"DELETE FROM main.{t}")
-            conn.execute(f"INSERT INTO main.{t} SELECT * FROM src.{t}")
+            conn.execute(f"INSERT INTO main.{t} ({col_sql}) SELECT {col_sql} FROM src.{t}")
 
         if "settings" in tables and saved_key is not None:
             row = conn.execute(
-                f"SELECT value FROM src.settings WHERE key='{API_KEY}'"
+                "SELECT value FROM src.settings WHERE key=?", (API_KEY,)
             ).fetchone()
             if not row or not (row[0] or "").strip():
                 conn.execute(
@@ -354,6 +364,48 @@ def _merge_tables(src_db, dst_db, tables):
         except Exception:
             pass
         conn.close()
+
+
+def _check_db_not_busy(dst_db):
+    """检测目标 SQLite 数据库是否正被主程序/文案中心占用，避免覆盖活跃 WAL 库导致损坏。"""
+    if not os.path.exists(dst_db):
+        return True, ""
+    try:
+        conn = sqlite3.connect(dst_db, timeout=1.0)
+        try:
+            conn.execute("BEGIN EXCLUSIVE")
+            conn.rollback()
+        finally:
+            conn.close()
+        return True, ""
+    except sqlite3.OperationalError:
+        return False, "数据库正被占用，请先关闭「旭阳的裂变工具」和「AI 文案中心」后再恢复"
+    except Exception as e:
+        return False, f"无法访问目标数据库：{e}"
+
+
+def _safe_extract_backup(z, tmp_dir):
+    """安全解压备份 zip：防 Zip-Slip（含 Windows 盘符绕过）并仅允许白名单文件/目录。"""
+    allowed_files = {MANIFEST, DB_NAME, "config.json", "projects.json", "history.json", "probe_cache.json"}
+    real_base = os.path.realpath(tmp_dir)
+    for m in z.infolist():
+        if m.is_dir():
+            continue
+        raw = m.filename.replace("\\", "/")
+        if not raw or raw.startswith("/") or ":" in raw:
+            raise RuntimeError(f"备份包包含非法路径：{m.filename}")
+        parts = [p for p in raw.split("/") if p not in ("", ".")]
+        if not parts or any(p == ".." for p in parts):
+            raise RuntimeError(f"备份包包含越界路径：{m.filename}")
+        top = parts[0]
+        if not (top in allowed_files and len(parts) == 1) and top != "logs":
+            continue  # 跳过非白名单条目
+        target = os.path.realpath(os.path.join(real_base, *parts))
+        if os.path.commonpath([real_base, target]) != real_base or target == real_base:
+            raise RuntimeError(f"备份包路径越界：{m.filename}")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with z.open(m) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
 
 
 def restore_backup(zip_path, dst_data_dir, selected=None, backup_current=True):
@@ -381,13 +433,20 @@ def restore_backup(zip_path, dst_data_dir, selected=None, backup_current=True):
         return {"ok": False, "error": "勾选的数据在备份里都不存在，没有可恢复的内容"}
 
     os.makedirs(dst_data_dir, exist_ok=True)
+    tables = _tables_of(selected)
+    dst_db = os.path.join(dst_data_dir, DB_NAME)
+    if tables:
+        ok_free, busy_msg = _check_db_not_busy(dst_db)
+        if not ok_free:
+            return {"ok": False, "error": busy_msg}
+
     rollback_zip = None
 
     # 回滚备份永远是全量的：不管这次恢复勾了什么，
     # 恢复前把当前所有数据完整留一份才保险
     if backup_current and any(
         os.path.exists(os.path.join(dst_data_dir, n))
-        for n in [DB_NAME, "config.json", "history.json", "probe_cache.json"]
+        for n in [DB_NAME, "config.json", "projects.json", "history.json", "probe_cache.json"]
     ):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         rollback_zip = os.path.join(
@@ -401,28 +460,23 @@ def restore_backup(zip_path, dst_data_dir, selected=None, backup_current=True):
     tmp = tempfile.mkdtemp(prefix="cw_rst_")
     try:
         with zipfile.ZipFile(zip_path) as z:
-            z.extractall(tmp)
+            _safe_extract_backup(z, tmp)
 
         restored = []
-        tables = _tables_of(selected)
-        key_by_table = {_t: _k for _k, _l, _kind, _t in ITEM_DEFS
-                        if _kind == "table"}
 
         # ---- 数据库 ----
         src_db = os.path.join(tmp, DB_NAME)
         if tables and os.path.exists(src_db):
-            dst_db = os.path.join(dst_data_dir, DB_NAME)
             if set(tables) == set(DB_TABLES):
-                # 全部表都勾了 → 整文件替换（和原版行为一致）
-                shutil.copy2(src_db, dst_db)
-                # 清掉可能残留的 WAL 文件，防止旧机器的日志混进来
-                for ext in ("-wal", "-shm"):
-                    p = dst_db + ext
-                    if os.path.exists(p):
-                        try:
-                            os.remove(p)
-                        except Exception:
-                            pass
+                # 使用 SQLite 原生 backup() 写入目标库，兼容 WAL 且避免残留 -wal/-shm 破坏数据
+                src_conn = sqlite3.connect(src_db)
+                dst_conn = sqlite3.connect(dst_db, timeout=5.0)
+                try:
+                    src_conn.backup(dst_conn)
+                    dst_conn.commit()
+                finally:
+                    dst_conn.close()
+                    src_conn.close()
             else:
                 _merge_tables(src_db, dst_db, tables)
             for t in tables:

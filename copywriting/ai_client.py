@@ -152,30 +152,41 @@ class AIClient:
             raise AIError("API Key 未填写，请先到「AI 设置」里配置并测试连接")
 
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-                "User-Agent": UA,
-                "Accept": "application/json",
-            },
-            method="POST",
-        )
+        retry_codes = {429, 502, 503, 504}
+        max_attempts = 3
+        raw = ""
 
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            raise AIError(self._http_error_msg(e))
-        except urllib.error.URLError as e:
-            reason = getattr(e, "reason", e)
-            raise AIError(f"网络连接失败：{reason}\n请检查网络、代理或 Base URL 是否正确")
-        except socket.timeout:
-            raise AIError(f"请求超时（{self.timeout} 秒），可在 AI 设置里调大超时时间")
-        except Exception as e:
-            raise AIError(f"请求异常：{e}")
+        for attempt in range(max_attempts):
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                    "User-Agent": UA,
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                break
+            except urllib.error.HTTPError as e:
+                if getattr(e, "code", 0) in retry_codes and attempt + 1 < max_attempts:
+                    import time as _t
+                    _t.sleep(1.5 * (2 ** attempt))
+                    continue
+                raise AIError(self._http_error_msg(e))
+            except urllib.error.URLError as e:
+                reason = getattr(e, "reason", e)
+                if isinstance(reason, (socket.timeout, TimeoutError)):
+                    raise AIError(f"请求超时（{self.timeout} 秒），可在 AI 设置里调大超时时间")
+                raise AIError(f"网络连接失败：{reason}\n请检查网络、代理或 Base URL 是否正确")
+            except (socket.timeout, TimeoutError):
+                raise AIError(f"请求超时（{self.timeout} 秒），可在 AI 设置里调大超时时间")
+            except Exception as e:
+                raise AIError(f"请求异常：{e}")
 
         try:
             return json.loads(raw)
@@ -217,29 +228,11 @@ class AIClient:
 
     def chat(self, system: str, user: str, *, json_mode=False,
              temperature=None, max_tokens=None) -> str:
-        ok, why = self.is_ready()
-        if not ok:
-            raise AIError(why)
-
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system or ""},
-                {"role": "user", "content": user or ""},
-            ],
-            "temperature": self.temperature if temperature is None else float(temperature),
-            "max_tokens": self.max_tokens if max_tokens is None else int(max_tokens),
-            "stream": False,
-        }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-
-        obj = self._post(build_endpoint(self.base_url), payload)
-
-        try:
-            return obj["choices"][0]["message"]["content"] or ""
-        except Exception:
-            raise AIError(f"接口返回结构异常，未找到 choices[0].message.content：\n{str(obj)[:300]}")
+        content, _ = self.chat_with_usage(
+            system, user, json_mode=json_mode,
+            temperature=temperature, max_tokens=max_tokens,
+        )
+        return content
 
     def chat_with_usage(self, system: str, user: str, *, json_mode=False,
                         temperature=None, max_tokens=None) -> tuple:

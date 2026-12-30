@@ -2,6 +2,9 @@
 __pycache__/
 *.py[cod]
 *.pyo
+.venv/
+venv/
+.env
 
 # 打包产物
 build_out/
@@ -12,13 +15,18 @@ release/
 *.dist/
 *.onefile-build/
 *.exe
+*.zip
 
 # 运行时组件（由程序首次启动时自动下载，不进仓库）
 ffmpeg.exe
 ffprobe.exe
 ffmpeg.zip
 
-# 日志 / 临时文件 / 备份
+# 本地数据 / 数据库 / 日志 / 临时文件 / 备份
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
 *.log
 *.tmp
 *.bak

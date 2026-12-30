@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """V13 入口：pywebview 网页界面版（界面在 web/ 里，逻辑在 core.py）
 
-带 --copywriting 参数启动时，打开网页版 AI 文案中心窗口（由主界面按需另起进程）；
-带 --copywriting-legacy 时回退到旧的 Tk 文案中心。
+带 --copywriting 参数启动时，打开网页版 AI 文案中心窗口（由主界面按需另起进程）。
 """
 
 import os
@@ -40,34 +39,41 @@ def _report_startup_error(detail):
 def _clear_zone_identifiers(base_dir):
     """去掉浏览器下载解压带上的「来自 Internet」标记（Mark of the Web）。
 
-    不清理时 .NET 会拒绝加载 pythonnet 的 Python.Runtime.dll，报
-    "Failed to resolve Python.Runtime.Loader.Initialize"，表现为启动即退出。
-    直接删除每个文件的 Zone.Identifier 备用数据流，失败忽略。
+    仅在检测到主程序或关键 DLL 存在 Zone.Identifier 时才执行清理，
+    且只处理可执行/动态库后缀，避免每次启动遍历上千个无关文件拖慢开机。
     """
+    if os.name != "nt":
+        return
     try:
+        probe_files = [
+            sys.executable,
+            os.path.join(base_dir, "Python.Runtime.dll"),
+        ]
+        needs_clean = any(os.path.exists(p + ":Zone.Identifier") for p in probe_files if p)
+        if not needs_clean:
+            return
         import ctypes
         fn = ctypes.windll.kernel32.DeleteFileW
         fn.argtypes = [ctypes.c_wchar_p]
         fn.restype = ctypes.c_int
+        exts = (".exe", ".dll", ".pyd", ".ps1")
         for dp, _dn, files in os.walk(base_dir):
             for name in files:
-                fn(os.path.join(dp, name) + ":Zone.Identifier")
+                if name.lower().endswith(exts):
+                    fn(os.path.join(dp, name) + ":Zone.Identifier")
     except Exception:
         pass
 
 
 def main():
-    # 必须在 import webview 之前设置：
-    # 部分机器/会话下 WebView2 的沙箱起不来，会导致窗口白屏（loaded 事件永不触发）
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--no-sandbox")
 
-    # 打包后清理解压目录的「来自 Internet」标记；源码运行清理项目目录无副作用
-    _clear_zone_identifiers(os.path.dirname(sys.executable) if getattr(sys, "frozen", False) or "__compiled__" in globals() else HERE)
-
-    if "--copywriting-legacy" in sys.argv:
-        import cw_window
-        cw_window.main_legacy()
-        return
+    base_dir = (
+        os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False) or "__compiled__" in globals()
+        else HERE
+    )
+    _clear_zone_identifiers(base_dir)
 
     if "--copywriting" in sys.argv:
         import cw_window
