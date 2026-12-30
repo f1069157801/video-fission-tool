@@ -20,6 +20,12 @@ import re
 import sys
 import zipfile
 
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 APP_NAME = "旭阳的裂变工具"
 RELEASE_ZIP_NAME = "xuyang-fission-tool-win64.zip"
 
