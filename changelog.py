@@ -2,6 +2,9 @@
 """更新日志数据（从 webui.py 拆分）"""
 
 CHANGELOG = [
+    ("V14.3.2", "2026-12-30", [
+        "修复浏览器下载解压后首次启动时，Zone.Identifier 探针未检测 pythonnet/runtime/Python.Runtime.dll 导致 .NET 加载被拦截的问题",
+    ]),
     ("V14.3.1", "2026-12-30", [
         "修复 V14.3.0 打包依赖 pywebview 被降级到 5.4 导致主页面 JS 桥接未就绪、按钮无响应与历史配置未加载的问题（恢复 pywebview 6.x 并恢复 webview.platforms.win32 模块）",
         "前端初始化增加 window.pywebview.api 已就绪时的兜底启动，防止 pywebviewready 事件先于脚本触发",

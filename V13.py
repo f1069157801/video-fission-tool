@@ -47,7 +47,8 @@ def _clear_zone_identifiers(base_dir):
     try:
         probe_files = [
             sys.executable,
-            os.path.join(base_dir, "Python.Runtime.dll"),
+            os.path.join(base_dir, "pythonnet", "runtime", "Python.Runtime.dll"),
+            os.path.join(base_dir, "webview", "lib", "Microsoft.Web.WebView2.Core.dll"),
         ]
         needs_clean = any(os.path.exists(p + ":Zone.Identifier") for p in probe_files if p)
         if not needs_clean:
